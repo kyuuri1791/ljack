@@ -1,6 +1,6 @@
 # ljack
 
-`async` / `async-http` 製のローカル SSE リバースプロキシと、Pure Ruby で記述した ONNX Seq2Seq 自己回帰推論ループで日本語テキストをリアルタイムにリライトする gem です（Ruby 3.2+ 対応）。
+手元で動く軽量なモデルを使って、追加の LLM API コストなしで日本語を補正するローカルプロキシ gem です。
 
 Claude Code の `ANTHROPIC_BASE_URL` を差し替えて、ストリーミング出力中の日本語テキストを ONNX 言語モデルで自然な日本語に書き換えます。
 
