@@ -65,8 +65,8 @@ class PipelineTest < Minitest::Test
     corrupting = lambda do |s|
       case s
       when /公式ドキュメント/ then "[[公式ドキュメント](__LJACK_PH_0__) を確認できます。"
-      when /強調/ then '**強調*できます。'
-      when /引用/ then '"引用""です。'
+      when /強調/ then '**強調*を確認できます。'
+      when /引用/ then '"引用テキスト""を確認します。'
       else s
       end
     end
@@ -74,8 +74,18 @@ class PipelineTest < Minitest::Test
 
     link_line = "- [公式ドキュメント](https://example.com) を確認することができます。"
     assert_equal link_line, guarded.transform(link_line)
-    assert_equal "**強調**できます。", guarded.transform("**強調**できます。")
-    assert_equal '"引用"です。', guarded.transform('"引用"です。')
+    assert_equal "**強調**を確認できます。", guarded.transform("**強調**を確認できます。")
+    assert_equal '"引用テキスト"を確認します。', guarded.transform('"引用テキスト"を確認します。')
+  end
+
+  def test_skips_short_greetings_below_min_length
+    calls = []
+    pipeline = Ljack::Pipeline.new(Ljack::Config.new, rewriter: ->(s) { calls << s; "MUTATED" })
+
+    ["お待たせしました。", "お待たせしました", "お疲れ様です。", "了解しました。"].each do |greeting|
+      assert_equal greeting, pipeline.transform(greeting)
+    end
+    assert_empty calls
   end
 
   def test_guards_fall_back_to_original_when_model_corrupts_output

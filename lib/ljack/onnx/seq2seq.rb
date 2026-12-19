@@ -140,7 +140,7 @@ module Ljack
         info
       end
 
-      def generate(text, max_new_tokens: 128, repetition_penalty: 1.0)
+      def generate(text, max_new_tokens: 128, repetition_penalty: 1.0, min_copy_margin: 0.0)
         return "" if text.nil? || text.empty?
 
         input_ids, attention_mask = @tokenizer.encode(text)
@@ -158,6 +158,8 @@ module Ljack
         # Step 2: Pure Ruby Autoregressive Decoder Loop
         decoder_ids = [@tokenizer.decoder_start_token_id]
         past_kv = nil
+        gen_logp = 0.0
+        track_logp = min_copy_margin && min_copy_margin > 0.0
 
         max_new_tokens.times do |step|
           logits_ort, past_kv = run_decoder_step(
@@ -170,6 +172,7 @@ module Ljack
 
           last_logits = extract_last_step_logits(logits_ort)
           next_id = select_next_token(last_logits, decoder_ids, repetition_penalty: repetition_penalty)
+          gen_logp += token_log_prob(last_logits, next_id) if track_logp
 
           break if next_id == @tokenizer.eos_token_id
 
@@ -178,6 +181,18 @@ module Ljack
 
         # Strip initial decoder_start_token_id before decoding
         generated_only = decoder_ids[1..] || []
+
+        # Step 3: Optional GEC Copy-Margin Gate.
+        # Only runs a single teacher-forced decoder pass when the model actually edited the input;
+        # rejects low-confidence 50/50 hallucinations (e.g. stray particle insertion).
+        if track_logp
+          source_without_eos = input_ids.last == @tokenizer.eos_token_id ? input_ids[0...-1] : input_ids
+          if generated_only != source_without_eos
+            copy_logp = score_copy_log_prob(input_ids, encoder_hidden_states, enc_mask_ort)
+            return text if (gen_logp - copy_logp) < min_copy_margin
+          end
+        end
+
         @tokenizer.decode(generated_only, skip_special_tokens: true)
       end
 
@@ -322,6 +337,62 @@ module Ljack
         else
           LogitSelector.select_greedy(last_logits, decoder_ids, repetition_penalty: repetition_penalty)
         end
+      end
+
+      def score_copy_log_prob(input_ids, encoder_hidden_states, encoder_attention_mask)
+        target_ids = input_ids.last == @tokenizer.eos_token_id ? input_ids : (input_ids + [@tokenizer.eos_token_id])
+        dec_in = [@tokenizer.decoder_start_token_id] + target_ids[0...-1]
+
+        feed = {}
+        feed[@dec_input_ids_name] = [dec_in]
+        feed[@dec_enc_hidden_name] = encoder_hidden_states if @dec_enc_hidden_name
+        feed[@dec_enc_mask_name] = encoder_attention_mask if @dec_enc_mask_name
+        if @mode == :merged_kv_cache
+          feed[@dec_use_cache_name] = [false] if @dec_use_cache_name
+          @dec_past_inputs.each { |inp| feed[inp[:name]] = empty_kv_tensor(inp) }
+        end
+
+        logits_ort = @decoder.run([@dec_logits_name], feed, output_type: :ort_value).first
+        shape = logits_ort.shape
+        copy_logp = 0.0
+
+        if shape.length == 3 && logits_ort.element_type == :float
+          _b, _seq_len, vocab = shape
+          data_ptr = logits_ort.data_ptr
+          target_ids.each_with_index do |tid, step|
+            row = data_ptr.get_array_of_float(step * vocab * 4, vocab)
+            copy_logp += token_log_prob(row, tid)
+          end
+        else
+          arr = logits_ort.to_ruby[0]
+          target_ids.each_with_index do |tid, step|
+            copy_logp += token_log_prob(arr[step], tid)
+          end
+        end
+
+        copy_logp
+      end
+
+      def token_log_prob(logits, token_id)
+        max_l = -Float::INFINITY
+        i = 0
+        len = logits.length
+        while i < len
+          v = logits[i]
+          max_l = v if v > max_l
+          i += 1
+        end
+
+        cutoff = max_l - 25.0
+        sum_exp = 0.0
+        i = 0
+        while i < len
+          v = logits[i]
+          sum_exp += Math.exp(v - max_l) if v > cutoff
+          i += 1
+        end
+
+        (logits[token_id] - max_l) - Math.log(sum_exp)
       end
     end
   end

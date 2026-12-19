@@ -16,8 +16,8 @@ bundle install
 bundle exec rake install
 
 # （または GitHub Releases の .gem からインストール）
-# curl -LO https://github.com/kyuuri1791/ljack/releases/latest/download/ljack-0.6.1.gem
-# gem install ./ljack-0.6.1.gem
+# curl -LO https://github.com/kyuuri1791/ljack/releases/latest/download/ljack-0.6.2.gem
+# gem install ./ljack-0.6.2.gem
 
 # 2. 学習済み ONNX モデルを取得（~/.cache/ljack/models/ljack-t5-small-onnx へ展開）
 ljack download-model --github kyuuri1791/ljack

@@ -10,6 +10,7 @@ module Ljack
                   :model_dir,
                   :max_new_tokens,
                   :repetition_penalty,
+                  :min_copy_margin,
                   :sentence_delimiters,
                   :max_buffer_chars,
                   :log_rewrites,
@@ -21,6 +22,7 @@ module Ljack
       model_dir: nil,
       max_new_tokens: 128,
       repetition_penalty: 1.0,
+      min_copy_margin: 1.2,
       sentence_delimiters: /[。！？\n]/,
       max_buffer_chars: 400,
       log_rewrites: false,
@@ -31,6 +33,7 @@ module Ljack
       @model_dir = model_dir
       @max_new_tokens = max_new_tokens
       @repetition_penalty = repetition_penalty
+      @min_copy_margin = min_copy_margin
       @sentence_delimiters = sentence_delimiters
       @max_buffer_chars = max_buffer_chars
       @log_rewrites = log_rewrites

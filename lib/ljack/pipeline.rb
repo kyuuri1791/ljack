@@ -37,6 +37,8 @@ module Ljack
       end
     end
 
+    MIN_PROSE_CHARS = 10
+
     def transform(text)
       return text if text.nil? || text.strip.empty?
       return text if structural_markdown_line?(text)
@@ -51,6 +53,7 @@ module Ljack
       end
 
       return text if md_prefix.match?(HEADING_PREFIX_RE)
+      return text if body.strip.length < MIN_PROSE_CHARS
 
       # Stage 1: Mask inline code / URLs
       masked, placeholders = Text::Masker.mask(body)
@@ -95,7 +98,8 @@ module Ljack
         @onnx_worker.generate(
           masked,
           max_new_tokens: @config.max_new_tokens,
-          repetition_penalty: @config.repetition_penalty
+          repetition_penalty: @config.repetition_penalty,
+          min_copy_margin: @config.min_copy_margin
         )
       else
         masked

@@ -28,11 +28,11 @@ module Ljack
         @seq2seq.inspect_model
       end
 
-      def generate(text, max_new_tokens: 128, repetition_penalty: 1.0)
+      def generate(text, max_new_tokens: 128, repetition_penalty: 1.0, min_copy_margin: 0.0)
         raise "InferenceWorker is closed" if @closed
 
         reply_queue = Thread::Queue.new
-        @queue << [text, max_new_tokens, repetition_penalty, reply_queue]
+        @queue << [text, max_new_tokens, repetition_penalty, min_copy_margin, reply_queue]
 
         # Thread::Queue#pop cooperates natively with Async's Fiber scheduler (no IO.pipe FDs!)
         status, value = reply_queue.pop
@@ -56,12 +56,13 @@ module Ljack
           item = @queue.pop
           break if item == :shutdown
 
-          text, max_new_tokens, repetition_penalty, reply_queue = item
+          text, max_new_tokens, repetition_penalty, min_copy_margin, reply_queue = item
           begin
             result = @seq2seq.generate(
               text,
               max_new_tokens: max_new_tokens,
-              repetition_penalty: repetition_penalty
+              repetition_penalty: repetition_penalty,
+              min_copy_margin: min_copy_margin
             )
             reply_queue << [:ok, result]
           rescue => e

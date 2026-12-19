@@ -154,6 +154,7 @@ module Ljack
         o.on("--model DIR", "ONNX Seq2Seq model directory (auto-detected if cached)") { |v| opts[:model_dir] = v }
         o.on("--max-new-tokens N", Integer, "Max new tokens for ONNX Seq2Seq decoding (default: 128)") { |v| opts[:max_new_tokens] = v }
         o.on("--repetition-penalty F", Float, "Repetition penalty for ONNX decoding (default: 1.0)") { |v| opts[:repetition_penalty] = v }
+        o.on("--min-margin F", Float, "Minimum log-prob margin over copying original text (default: 1.2)") { |v| opts[:min_copy_margin] = v }
         o.on("--onnx-threads N", Integer, "ONNX Runtime intra-op CPU threads (default: auto up to 4)") { |v| opts[:onnx_intra_op_threads] = v }
         o.on("--log-rewrites", "Log rewritten segments to stderr") { opts[:log_rewrites] = true }
         o.on("-h", "--help", "Show help") do
