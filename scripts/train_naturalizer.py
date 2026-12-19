@@ -19,18 +19,22 @@ from transformers import AutoModelForSeq2SeqLM, AutoTokenizer, get_cosine_schedu
 
 
 PROBE_SENTENCES = [
-    # Must preserve verbatim (unseen natural Japanese + legitimate 版 / 静か / 生)
+    # Must preserve verbatim (unseen natural Japanese + legitimate 版 / 静か / 生 / 挨拶)
     "特定の書き方やプロパティについて知りたいことがあれば聞いてください。",
     "日本語版のドキュメントを参照してください。",
     "ベータ版の機能なので仕様が変わる場合があります。",
     "夜のオフィスはとても静かです。",
-    "アニメーションやホバー時の変化をつける",
-    # Must rewrite Claude-isms cleanly
+    "お待たせしました。",
+    "データが消えるので、2.7 以前より悪化しています。",
+    # Must rewrite cleft-sentence ("The reason A is because B") on completely UNSEEN input!
+    "なお、true/false の定義でも 2.6.1 と 2.7.0 で正常に動いたのは、試した環境が SQLite だったからです。",
+    "本番でタイムアウトが発生したのは、クエリにインデックスがなかったからです。",
+    "設定が反映されないのは、キャッシュが古いからです。",
+    # Must keep all v3 Claude-ism rewrites working
     "最新の版にアップデートしてください。",
-    "Rubyの版を確認する必要があります。",
     "このプロパティには生の値が入ります。",
     "例外を握りつぶすと処理が静かに壊れることがあります。",
-    "新カラム追加後に既存データのバックフィルが必要です。",
+    "バッチ処理で過去データをバックフィルします。",
     "この処理は高価な操作なのでキャッシュすべきです。",
     "既存のワークフローとシームレスに連携できます。",
     "文字サイズは32pxに設定することができます。",
