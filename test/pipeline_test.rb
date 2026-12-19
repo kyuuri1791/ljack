@@ -47,6 +47,37 @@ class PipelineTest < Minitest::Test
     assert_empty calls, "Markdown tables and horizontal rules must bypass the Seq2Seq model"
   end
 
+  def test_skips_english_only_prose_and_preserves_markdown_link_delimiters
+    calls = []
+    pipeline = Ljack::Pipeline.new(Ljack::Config.new, rewriter: ->(s) { calls << s; "MUTATED" })
+
+    english_lines = [
+      '- **2.7.0**: "Define `Type#cast` instead of deserialize to fix serialization issue."',
+      "- [enumerize CHANGELOG](https://github.com/brainspec/enumerize/blob/master/CHANGELOG.md)",
+      "Only `日本語` inside inline code"
+    ]
+    english_lines.each do |line|
+      assert_equal line, pipeline.transform(line)
+    end
+    assert_empty calls, "Lines without Japanese prose must bypass the Seq2Seq model"
+
+    # Even on Japanese lines, corrupted Markdown brackets/bold/quotes must fall back
+    corrupting = lambda do |s|
+      case s
+      when /公式ドキュメント/ then "[[公式ドキュメント](__LJACK_PH_0__) を確認できます。"
+      when /強調/ then '**強調*できます。'
+      when /引用/ then '"引用""です。'
+      else s
+      end
+    end
+    guarded = Ljack::Pipeline.new(Ljack::Config.new, rewriter: corrupting)
+
+    link_line = "- [公式ドキュメント](https://example.com) を確認することができます。"
+    assert_equal link_line, guarded.transform(link_line)
+    assert_equal "**強調**できます。", guarded.transform("**強調**できます。")
+    assert_equal '"引用"です。', guarded.transform('"引用"です。')
+  end
+
   def test_guards_fall_back_to_original_when_model_corrupts_output
     corrupting_rewriter = lambda do |s|
       case s

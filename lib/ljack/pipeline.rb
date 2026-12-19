@@ -13,6 +13,7 @@ module Ljack
     HEADING_PREFIX_RE = /\A[ \t]*\#{1,6}[ \t]+/
     TABLE_ROW_RE = /\A[ \t]*\||\|[ \t]*\z|\A[ \t]*:?-{2,}:?[ \t]*(?:\|[ \t]*:?-{2,}:?[ \t]*)+\z/
     HORIZONTAL_RULE_RE = /\A[ \t]*(?:[-*_][ \t]*){3,}\z/
+    JAPANESE_CHAR_RE = /[ぁ-んァ-ヶ一-龥]/
     NEGATION_RE = /(?:ない|ません|できません|できない|ありません|禁止|不可|不要|非対応|無効)(?:[。！!？?]|です|か|が|ので|ため|よ|ね|\z)/
     REQUEST_ENDING_RE = /(?:ください|ましょう)[。！!]?\z/
     QUESTION_ENDING_RE = /(?:[？?]|(?:でしょうか|ますか|ですか)[。]?)\z/
@@ -53,6 +54,9 @@ module Ljack
 
       # Stage 1: Mask inline code / URLs
       masked, placeholders = Text::Masker.mask(body)
+
+      # Skip non-Japanese prose (e.g., English changelogs, bare Markdown links) completely
+      return text unless strip_placeholders(masked, placeholders).match?(JAPANESE_CHAR_RE)
 
       # Stage 2: Rewrite masked prose with the ONNX Seq2Seq model (or injected rewriter)
       candidate = generate_candidate(masked)
@@ -124,6 +128,9 @@ module Ljack
       return false if clean_masked.match?(REQUEST_ENDING_RE) && !clean_candidate.match?(REQUEST_ENDING_RE)
       return false if clean_masked.match?(QUESTION_ENDING_RE) && !clean_candidate.match?(QUESTION_ENDING_RE)
 
+      # Preserve Markdown link/emphasis/quote delimiters so brackets & bold never break
+      return false unless markdown_delimiters_preserved?(clean_masked, clean_candidate)
+
       # Reject newly introduced stutter / phrase repetition (e.g. 「ことがあることが」「ですです」)
       return false if has_new_stutter?(clean_candidate, clean_masked)
 
@@ -133,6 +140,15 @@ module Ljack
 
       # Reject hallucinated drift whose character overlap with source is too low
       return false if clean_masked.length >= 12 && char_precision(clean_candidate, clean_masked) < 0.50
+
+      true
+    end
+
+    def markdown_delimiters_preserved?(source, candidate)
+      return false unless source.count("[") == candidate.count("[")
+      return false unless source.count("]") == candidate.count("]")
+      return false unless source.count('"') == candidate.count('"')
+      return false unless source.scan("**").length == candidate.scan("**").length
 
       true
     end
