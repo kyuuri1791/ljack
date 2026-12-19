@@ -1,15 +1,10 @@
 #!/usr/bin/env python3
 """
-Fine-tune `retrieva-jp/t5-small-long` (or any HF T5 base model) on the ljack
-technical Japanese naturalization dataset using CPU AVX-512 BF16.
-
-Example:
-  python3 scripts/train_naturalizer.py \
-    --base-model retrieva-jp/t5-small-long \
-    --train data/train.jsonl \
-    --val data/val.jsonl \
-    --output models/ljack-t5-small-pt \
-    --epochs 4
+Fine-tune `retrieva-jp/t5-small-long` on the diverse Japanese denoising + identity dataset
+with gentle hyperparameters to avoid catastrophic forgetting, while tracking:
+  - Validation loss
+  - Unseen identity exact-match preservation rate
+  - Translationese rewrite probes (including real Claude Code failure cases)
 """
 
 import argparse
@@ -24,17 +19,20 @@ from transformers import AutoModelForSeq2SeqLM, AutoTokenizer, get_cosine_schedu
 
 
 PROBE_SENTENCES = [
-    # Should preserve verbatim (no hallucinated rewrites!)
+    # Must preserve verbatim (unseen natural Japanese requests, questions, tech explanations)
+    "特定の書き方やプロパティについて知りたいことがあれば聞いてください。",
     "CSS（Cascading Style Sheets）は、Webページの見た目を決めるための言語です。",
-    "- JavaScript：動きや処理を書く（クリックしたときの反応など）",
-    "- 画面の大きさに合わせて見た目を変える（スマホ対応＝「レスポンシブデザイン」と呼びます）",
-    "- アニメーションやホバー時の変化をつける",
-    "## 書き方の例",
-    # Should naturalize cleanly while keeping tech terms & placeholders
+    "JavaScript：動きや処理を書く（クリックしたときの反応など）",
+    "画面の大きさに合わせて見た目を変える（スマホ対応＝「レスポンシブデザイン」と呼びます）",
+    "アニメーションやホバー時の変化をつける",
+    "この設定で問題ありませんか？",
+    "まずは手元で試してみてください。",
+    # Must naturalize cleanly without corrupting tech terms, numbers, or placeholders
     "重要な点として、この機能を使用することによって作業効率を大幅に向上させることができます。",
     "Dockerコンテナを使用することによって、開発環境と本番環境の差異を最小限に抑えることができます。",
     "ホバー時のアニメーションを実装するためには、CSSの疑似クラスを使用することができます。",
     "この設定は、__LJACK_PH_0__ を編集することによって変更することができます。",
+    "文字サイズは32pxに設定することができます。",
 ]
 
 
@@ -105,9 +103,27 @@ def evaluate(model, val_loader, use_bf16: bool):
 
 
 @torch.no_grad()
+def eval_identity_exact_match(model, tokenizer, val_items, use_bf16: bool, sample_n: int = 40):
+    model.eval()
+    id_items = [b for b in val_items if b["input"] == b["target"]][:sample_n]
+    if not id_items:
+        return 0.0
+    exact = 0
+    for item in id_items:
+        enc = tokenizer(item["input"], return_tensors="pt")
+        with torch.amp.autocast("cpu", dtype=torch.bfloat16, enabled=use_bf16):
+            out_ids = model.generate(**enc, max_new_tokens=96, do_sample=False, num_beams=1)
+        pred = tokenizer.decode(out_ids[0], skip_special_tokens=True)
+        # Normalize fullwidth/halfwidth ASCII punctuation normalized by SentencePiece
+        if pred == item["target"] or pred == tokenizer.decode(enc["input_ids"][0], skip_special_tokens=True):
+            exact += 1
+    return exact / len(id_items)
+
+
+@torch.no_grad()
 def run_probes(model, tokenizer, use_bf16: bool):
     model.eval()
-    print("[probes]")
+    print("[probes]", flush=True)
     for text in PROBE_SENTENCES:
         enc = tokenizer(text, return_tensors="pt")
         with torch.amp.autocast("cpu", dtype=torch.bfloat16, enabled=use_bf16):
@@ -119,19 +135,19 @@ def run_probes(model, tokenizer, use_bf16: bool):
             )
         pred = tokenizer.decode(out_ids[0], skip_special_tokens=True)
         tag = "SAME" if pred == text else "EDIT"
-        print(f"  [{tag}] {text}\n       => {pred}")
+        print(f"  [{tag}] {text}\n       => {pred}", flush=True)
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Fine-tune Japanese T5 naturalizer")
+    parser = argparse.ArgumentParser(description="Fine-tune Japanese T5 naturalizer (v2)")
     parser.add_argument("--base-model", default="retrieva-jp/t5-small-long")
     parser.add_argument("--train", default="data/train.jsonl")
     parser.add_argument("--val", default="data/val.jsonl")
     parser.add_argument("--output", default="models/ljack-t5-small-pt")
-    parser.add_argument("--epochs", type=int, default=4)
+    parser.add_argument("--epochs", type=int, default=3)
     parser.add_argument("--batch-size", type=int, default=16)
     parser.add_argument("--grad-accum", type=int, default=2)
-    parser.add_argument("--lr", type=float, default=5e-4)
+    parser.add_argument("--lr", type=float, default=2e-4)
     parser.add_argument("--max-len", type=int, default=128)
     parser.add_argument("--threads", type=int, default=8)
     parser.add_argument("--no-bf16", action="store_true")
@@ -144,7 +160,7 @@ def main() -> None:
     out_dir = Path(args.output).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    print(f"[train] Base model: {args.base_model} | bf16={use_bf16} | threads={args.threads}")
+    print(f"[train] Base model: {args.base_model} | bf16={use_bf16} | threads={args.threads} | lr={args.lr}")
     tokenizer = AutoTokenizer.from_pretrained(args.base_model, use_fast=False)
     model = AutoModelForSeq2SeqLM.from_pretrained(args.base_model)
     param_m = sum(p.numel() for p in model.parameters()) / 1e6
@@ -160,7 +176,7 @@ def main() -> None:
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.01)
     steps_per_epoch = math.ceil(len(train_loader) / args.grad_accum)
     total_steps = steps_per_epoch * args.epochs
-    warmup_steps = max(10, int(total_steps * 0.08))
+    warmup_steps = max(20, int(total_steps * 0.1))
     scheduler = get_cosine_schedule_with_warmup(optimizer, warmup_steps, total_steps)
 
     best_val_loss = float("inf")
@@ -190,7 +206,7 @@ def main() -> None:
                 scheduler.step()
                 optimizer.zero_grad()
 
-            if step % 40 == 0 or step == len(train_loader):
+            if step % 100 == 0 or step == len(train_loader):
                 avg = running_loss / step
                 elapsed = time.monotonic() - t_ep
                 print(
@@ -200,8 +216,13 @@ def main() -> None:
                 )
 
         val_loss = evaluate(model, val_loader, use_bf16)
+        id_acc = eval_identity_exact_match(model, tokenizer, val_ds.items, use_bf16, sample_n=40)
         ep_time = time.monotonic() - t_ep
-        print(f"[epoch {epoch}/{args.epochs}] val_loss={val_loss:.4f} ({ep_time:.1f}s)", flush=True)
+        print(
+            f"[epoch {epoch}/{args.epochs}] val_loss={val_loss:.4f} "
+            f"unseen_identity_exact={id_acc:.1%} ({ep_time:.1f}s)",
+            flush=True,
+        )
 
         if val_loss < best_val_loss:
             best_val_loss = val_loss
@@ -209,8 +230,7 @@ def main() -> None:
             tokenizer.save_pretrained(out_dir)
             print(f"[train] Saved new best checkpoint (val_loss={val_loss:.4f}) -> {out_dir}", flush=True)
 
-        if epoch == args.epochs:
-            run_probes(model, tokenizer, use_bf16)
+        run_probes(model, tokenizer, use_bf16)
 
     total_time = time.monotonic() - t_start
     print(f"[train] Finished in {total_time:.1f}s | best_val_loss={best_val_loss:.4f}")

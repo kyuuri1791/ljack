@@ -33,7 +33,11 @@ class PipelineTest < Minitest::Test
       when /32px/ then "文字サイズは16pxです。"
       when /保存できません/ then "この設定は保存できます。"
       when /Docker/ then "Devckerを使えます。"
+      when /CSS/ then "CSSSはWebページの言語です。"
       when /__LJACK_PH_0__/ then "壊れた __LAAAK_PH_0__"
+      when /聞いてください/ then "特定の書き方やプロパティについて知りたいことがあることがあります。"
+      when /問題ありませんか/ then "この設定は問題ないです。"
+      when /完全に別物/ then "今日はとても良い天気ですね。"
       else s
       end
     end
@@ -42,6 +46,13 @@ class PipelineTest < Minitest::Test
     assert_equal "文字サイズは32pxです。", pipeline.transform("文字サイズは32pxです。")
     assert_equal "この設定は保存できません。", pipeline.transform("この設定は保存できません。")
     assert_equal "Dockerを使えます。", pipeline.transform("Dockerを使えます。")
+    assert_equal "CSSはWebページの言語です。", pipeline.transform("CSSはWebページの言語です。")
     assert_equal "正しい `foo` です。", pipeline.transform("正しい `foo` です。")
+    assert_equal(
+      "特定の書き方やプロパティについて知りたいことがあれば聞いてください。",
+      pipeline.transform("特定の書き方やプロパティについて知りたいことがあれば聞いてください。")
+    )
+    assert_equal "この設定で問題ありませんか？", pipeline.transform("この設定で問題ありませんか？")
+    assert_equal "完全に別物の技術解説テキストです。", pipeline.transform("完全に別物の技術解説テキストです。")
   end
 end

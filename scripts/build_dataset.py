@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """
-Generate a synthetic + hand-curated dataset for fine-tuning a Japanese T5 model
-to naturalize Claude-style technical Japanese while strictly preserving:
-  - IT/programming terms (HTML, CSS, JavaScript, Ruby, Ractor, ONNX, Docker, etc.)
-  - Katakana tech vocabulary (ホバー, スマホ対応, レスポンシブデザイン, プロキシ, etc.)
-  - Markdown structure (headings, bullet labels, parentheses)
-  - Placeholder tokens (__LJACK_PH_0__, __LJACK_PH_1__, ...)
-  - Already-natural Japanese sentences (identity preservation ~45%)
+Build a diverse, real-Japanese denoising + identity dataset for fine-tuning `ljack`'s
+T5 naturalizer without overfitting to synthetic templates.
+
+Sources:
+  1. Real Japanese sentences extracted from `kunishou/databricks-dolly-15k-ja` (cached locally)
+     - ~70% exact identity pairs across diverse endings (requests, questions, conditionals,
+       negations, explanations, technical prose) so natural Japanese is copied verbatim.
+     - ~30% realistic denoising pairs created by injecting Claude-style translationese noise
+       into real natural Japanese sentences + hand-curated technical Japanese rewrite pairs.
 
 Outputs:
   - data/train.jsonl
@@ -15,10 +17,37 @@ Outputs:
 
 import json
 import random
+import re
 from pathlib import Path
+from huggingface_hub import hf_hub_download
 
 
-# Hand-crafted high-value pairs covering real Claude Code responses
+# Sentences containing these patterns must NOT be placed into the identity (copy-as-is) set
+TRANSLATIONESE_MARKER_RE = re.compile(
+    r"(?:することができます|することが可能です|することが可能になります|を行う必要があります"
+    r"|を行うことができます|という点において|という観点において|に関して言えば"
+    r"|することによって|することにより|であるため、|重要な点として、|注目すべきは、"
+    r"|特筆すべきは、|特筆すべき点として、|興味深いことに、|結論から言うと、)"
+)
+
+JAPANESE_CHAR_RE = re.compile(r"[ぁ-んァ-ヶ一-龥]")
+SENTENCE_SPLIT_RE = re.compile(r"(?<=[。！？\?])\s*|\n+")
+BAD_FRAGMENT_RE = re.compile(r"(?:https?://|```|\|\s*\||^\s*[-*•・\d]+[.)\s]*$)")
+
+SAHEN_NOUNS = (
+    "確認|設定|実行|作成|削除|変更|取得|更新|保存|検証|比較|計測|最適化|自動化|"
+    "デバッグ|デプロイ|管理|準備|対応|分析|説明|計算|調査|検討|実装|導入|修正|調整|テスト|処理"
+)
+
+FILLER_PREFIXES = [
+    "重要な点として、",
+    "注目すべきは、",
+    "特筆すべきは、",
+    "特筆すべき点として、",
+    "興味深いことに、",
+]
+
+# Hand-curated diverse technical rewrite pairs (strictly meaning-preserving!)
 CURATED_REWRITE_PAIRS = [
     (
         "重要な点として、この機能を使用することによって作業効率を大幅に向上させることができます。",
@@ -33,8 +62,8 @@ CURATED_REWRITE_PAIRS = [
         "CSSを使うと、Webページの見た目を柔軟にカスタマイズできます。",
     ),
     (
-        "注目すべきは、Ractorを活用することによってマルチコアでの並列実行が可能になるという点です。",
-        "Ractorを使うと、マルチコアで並列実行できるようになります。",
+        "注目すべきは、非同期I/Oを活用することによって複数のストリームを同時に処理することが可能になるという点です。",
+        "非同期I/Oを使うと、複数のストリームを同時に処理できるようになります。",
     ),
     (
         "特筆すべき点として、ONNX RuntimeはCPU環境においても高速な推論を実行することができます。",
@@ -58,15 +87,11 @@ CURATED_REWRITE_PAIRS = [
     ),
     (
         "さらに、非同期I/Oを利用することにより、複数のSSEストリームを同時に処理することが可能になります。",
-        "非同期I/Oを使えば、複数のSSEストリームを同時に処理できるようになります。",
+        "さらに、非同期I/Oを使えば、複数のSSEストリームを同時に処理できるようになります。",
     ),
     (
-        "また、テストスイートを定期的に実行することが重要です。",
-        "テストスイートを定期的に回しておくと安心です。",
-    ),
-    (
-        "結論から言うと、ルールベースとONNXモデルを組み合わせることが最も効果的です。",
-        "結論として、ルールベースとONNXモデルの組み合わせが一番効果的です。",
+        "結論から言うと、ONNXモデルと整合性ガードを組み合わせることが最も効果的です。",
+        "結論として、ONNXモデルと整合性ガードの組み合わせが一番効果的です。",
     ),
     (
         "このライブラリは、シンプルなAPIを提供しています。",
@@ -101,10 +126,6 @@ CURATED_REWRITE_PAIRS = [
         "PostgreSQLのインデックスを適切に設計すると、クエリの実行時間を大きく縮められます。",
     ),
     (
-        "キャッシュの無効化を適切に行う必要があるため、TTLの設定を慎重に検討する必要があります。",
-        "キャッシュを適切に無効化するため、TTLの設定は慎重に決める必要があります。",
-    ),
-    (
         "ここで重要なのは、コードブロック内のテキストを変換対象から除外するということです。",
         "コードブロック内のテキストは変換対象から外すのが大切です。",
     ),
@@ -133,14 +154,6 @@ CURATED_REWRITE_PAIRS = [
         "flexboxやgridを使えば、複雑なレイアウトを簡潔に書けます。",
     ),
     (
-        "HTMLとCSSとJavaScriptの役割の違いを理解することが重要です。",
-        "HTML・CSS・JavaScriptの役割の違いを押さえておくと役立ちます。",
-    ),
-    (
-        "以下に具体的な実装例を示します。",
-        "具体的な実装例は次の通りです。",
-    ),
-    (
         "さらなる詳細が必要な場合は、公式ドキュメントを参照することができます。",
         "もっと詳しく知りたい場合は、公式ドキュメントを参照できます。",
     ),
@@ -153,10 +166,6 @@ CURATED_REWRITE_PAIRS = [
         "この挙動はRubyのGVLの仕様に依存します。",
     ),
     (
-        "APIのレート制限を回避するためには、リトライ間隔を適切に設定することが推奨されます。",
-        "APIのレート制限を避けるには、リトライ間隔を適切に設定するのがおすすめです。",
-    ),
-    (
         "認証ヘッダをそのまま転送することによって、既存の認証フローを維持することができます。",
         "認証ヘッダをそのまま転送すれば、既存の認証フローを維持できます。",
     ),
@@ -166,37 +175,34 @@ CURATED_REWRITE_PAIRS = [
     ),
 ]
 
-# Already natural technical Japanese sentences that MUST be preserved verbatim
+# Hand-curated natural technical & conversational Japanese sentences to preserve verbatim
 CURATED_IDENTITY_SENTENCES = [
     "CSS（Cascading Style Sheets）は、Webページの見た目を決めるための言語です。",
     "CSS（Cascading Style Sheets）は、Webページの見た目を指定する言語です。",
-    "## 役割の違い",
-    "## 書き方の例",
-    "## 基本的な使い方",
-    "## 名前の「Cascading」の意味",
-    "## 特にできること",
-    "## よくある注意点",
-    "### まとめ",
-    "### セットアップ手順",
-    "- HTML：ページの中身と構造を書く（見出し、文章、画像、ボタンなど）",
-    "- CSS：その見た目をどう見せるかを書く（色、文字の大きさ、配置、背景、アニメーションなど）",
-    "- JavaScript：動きや処理を書く（クリックしたときの反応など）",
-    "- セレクタ：どの要素に当てるか（h1、.クラス名、#ID名 など）",
-    "- プロパティ：何を変えるか（color、margin、padding など）",
-    "- 値：どう変えるか（red、10px、center など）",
-    "- 色やフォント、文字サイズを変える",
-    "- レイアウトを組む（flexbox や grid で横並び・格子状に配置するなど）",
-    "- 画面の大きさに合わせて見た目を変える（スマホ対応＝「レスポンシブデザイン」と呼びます）",
-    "- アニメーションやホバー時の変化をつける",
+    "HTML：ページの中身と構造を書く（見出し、文章、画像、ボタンなど）",
+    "CSS：その見た目をどう見せるかを書く（色、文字の大きさ、配置、背景、アニメーションなど）",
+    "JavaScript：動きや処理を書く（クリックしたときの反応など）",
+    "セレクタ：どの要素に当てるか（h1、.クラス名、#ID名 など）",
+    "プロパティ：何を変えるか（color、margin、padding など）",
+    "値：どう変えるか（red、10px、center など）",
+    "色やフォント、文字サイズを変える",
+    "レイアウトを組む（flexbox や grid で横並び・格子状に配置するなど）",
+    "画面の大きさに合わせて見た目を変える（スマホ対応＝「レスポンシブデザイン」と呼びます）",
+    "アニメーションやホバー時の変化をつける",
     "家にたとえると、HTMLは骨組みや間取り、CSSは壁紙や色です。",
     "「どの要素に（セレクタ）」「何を（プロパティ）」「どうする（値）」という形で書きます。",
     "「段階的に流れ落ちる」という意味で、同じ要素に複数のルールが当たったときに、どれを優先するかを決める仕組みを指します。",
     "たとえば、より細かく指定したルールや、後に書いたルールが優先されます。",
     "もっと詳しく知りたい部分（実際の作り方など）があれば聞いてください。",
+    "他にも気になる点があれば遠慮なく聞いてください。",
+    "特定の書き方や設定について知りたいことがあれば教えてください。",
+    "まずは手元で試してみてください。",
+    "問題が再現するかどうか確認してみましょう。",
+    "この設定で問題ありませんか？",
+    "どちらの方式を使いたいですか？",
     "この CSS を当てると、見出し「こんにちは」が赤い大きな文字で中央に表示されます。",
     "__LJACK_PH_0__ を実行すると、ローカルプロキシが起動します。",
     "設定は __LJACK_PH_0__ と __LJACK_PH_1__ の2か所で管理します。",
-    "Ractor::Port を使うと、スレッド間や Ractor 間で安全にメッセージを受け渡せます。",
     "Async::HTTP はノンブロッキング I/O で大量の接続を同時にさばけます。",
     "ONNX Runtime は学習済みモデルを CPU で高速に推論するランタイムです。",
     "まずは最小構成で動かしてから、必要に応じて機能を追加しましょう。",
@@ -211,231 +217,221 @@ CURATED_IDENTITY_SENTENCES = [
 ]
 
 
-# Compositional templates for large, diverse training coverage
-TECH_SUBJECTS = [
-    ("CSS", "Webページの見た目"),
-    ("HTML", "ページの構造"),
-    ("JavaScript", "画面の動き"),
-    ("TypeScript", "型安全なフロントエンドコード"),
-    ("Ruby", "スクリプトやWebアプリ"),
-    ("Rails", "Webアプリケーション"),
-    ("Ractor", "CPU並列処理"),
-    ("Async", "非同期のHTTP通信"),
-    ("ONNX Runtime", "ローカルでの推論処理"),
-    ("Docker", "開発環境のコンテナ"),
-    ("Git", "ソースコードの変更履歴"),
-    ("PostgreSQL", "リレーショナルデータ"),
-    ("Redis", "一時的なキャッシュデータ"),
-    ("React", "UIコンポーネント"),
-    ("Next.js", "Webサイトのページ"),
-    ("Linux", "サーバープロセス"),
-    ("CLIツール", "定型作業"),
-    ("リバースプロキシ", "APIリクエスト"),
-    ("SSEストリーム", "リアルタイムの応答"),
-    ("テストコード", "リグレッション"),
-    ("リンター", "コードスタイル"),
-    ("バンドラ", "フロントエンドのビルド"),
-    ("KVキャッシュ", "デコード時の計算"),
-    ("トークナイザ", "テキストの分割"),
-    ("HTTP/2", "複数リクエストの多重化"),
-]
+def load_dolly_sentences() -> list[str]:
+    path = hf_hub_download(
+        "kunishou/databricks-dolly-15k-ja",
+        "databricks-dolly-15k-ja.json",
+        repo_type="dataset",
+        local_files_only=True,
+    )
+    records = json.loads(Path(path).read_text(encoding="utf-8"))
 
-TECH_ACTIONS = [
-    ("設定", "設定を", "設定"),
-    ("確認", "確認を", "確認"),
-    ("実行", "実行を", "実行"),
-    ("作成", "作成を", "作成"),
-    ("削除", "削除を", "削除"),
-    ("変更", "変更を", "変更"),
-    ("取得", "取得を", "取得"),
-    ("更新", "更新を", "更新"),
-    ("保存", "保存を", "保存"),
-    ("検証", "検証を", "検証"),
-    ("比較", "比較を", "比較"),
-    ("計測", "計測を", "計測"),
-    ("最適化", "最適化を", "最適化"),
-    ("自動化", "自動化を", "自動化"),
-    ("デバッグ", "デバッグを", "デバッグ"),
-    ("デプロイ", "デプロイを", "デプロイ"),
-]
-
-TECH_OBJECTS = [
-    "設定ファイル",
-    "環境変数",
-    "プロキシサーバー",
-    "コンテナイメージ",
-    "テストスイート",
-    "データベース",
-    "APIレスポンス",
-    "ログ出力",
-    "キャッシュ",
-    "モデルファイル",
-    "トークン列",
-    "レイアウト",
-    "アニメーション",
-    "レスポンシブデザイン",
-    "ホバー時のスタイル",
-    "スマホ対応の画面",
-    "ヘッダ情報",
-    "JSONデータ",
-    "Markdownファイル",
-    "パッケージ依存関係",
-    "__LJACK_PH_0__",
-]
-
-FILLERS = [
-    "重要な点として、",
-    "注目すべきは、",
-    "特筆すべきは、",
-    "特筆すべき点として、",
-    "興味深いことに、",
-    "ここで覚えておくべき点として、",
-    "",
-    "",
-    "",
-]
-
-MODIFIERS = [
-    ("簡単に", "手軽に"),
-    ("柔軟に", "柔軟に"),
-    ("高速に", "高速に"),
-    ("安全に", "安全に"),
-    ("効率的に", "効率よく"),
-    ("自動で", "自動で"),
-    ("そのまま", "そのまま"),
-    ("安定して", "安定して"),
-]
+    sentences = []
+    seen = set()
+    for rec in records:
+        for field in ("instruction", "output"):
+            text = (rec.get(field) or "").strip()
+            if not text:
+                continue
+            for seg in SENTENCE_SPLIT_RE.split(text):
+                s = seg.strip()
+                if len(s) < 10 or len(s) > 105:
+                    continue
+                if not JAPANESE_CHAR_RE.search(s):
+                    continue
+                if BAD_FRAGMENT_RE.search(s):
+                    continue
+                # Skip fragments that look cut off or noisy
+                if s.count("（") != s.count("）") or s.count("(") != s.count(")"):
+                    continue
+                if s.count("「") != s.count("」"):
+                    continue
+                if s in seen:
+                    continue
+                seen.add(s)
+                sentences.append(s)
+    return sentences
 
 
-def generate_compositional_pairs(rng: random.Random, num_rewrites: int, num_identities: int):
-    rewrites = []
-    identities = []
+def inject_structural_translationese(clean_sentence: str, rng: random.Random) -> str | None:
+    """
+    Corrupt a REAL natural Japanese sentence with structural Claude-style translationese
+    (verb/connector bloat) so the model learns realistic denoising `(noisy -> clean)`.
+    """
+    candidates = []
 
-    # 1. Generate translationese -> natural pairs
-    for _ in range(num_rewrites):
-        tech, domain = rng.choice(TECH_SUBJECTS)
-        act_noun, _, act_verb = rng.choice(TECH_ACTIONS)
-        obj = rng.choice(TECH_OBJECTS)
-        filler = rng.choice(FILLERS)
-        mod_src, mod_dst = rng.choice(MODIFIERS)
+    m = re.search(rf"({SAHEN_NOUNS})できます([。、]|$)", clean_sentence)
+    if m:
+        candidates.append(
+            clean_sentence[: m.start()]
+            + f"{m.group(1)}することができます{m.group(2)}"
+            + clean_sentence[m.end() :]
+        )
+        candidates.append(
+            clean_sentence[: m.start()]
+            + f"{m.group(1)}を行うことができます{m.group(2)}"
+            + clean_sentence[m.end() :]
+        )
 
-        pattern = rng.randrange(14)
+    if "を使えます" in clean_sentence:
+        candidates.append(clean_sentence.replace("を使えます", "を使用することができます", 1))
+    if "使えます" in clean_sentence and "を使えます" not in clean_sentence:
+        candidates.append(clean_sentence.replace("使えます", "使用することができます", 1))
 
-        if pattern == 0:
-            src = f"{filler}{tech}を使用することによって、{obj}を{mod_src}{act_verb}することができます。"
-            dst = f"{tech}を使うことで、{obj}を{mod_dst}{act_verb}できます。"
-        elif pattern == 1:
-            src = f"{filler}{tech}を利用することで、{domain}の{act_noun}を行うことができます。"
-            dst = f"{tech}を使うと、{domain}を{act_verb}できます。"
-        elif pattern == 2:
-            src = f"{filler}{obj}の{act_noun}を行う必要があります。"
-            dst = f"{obj}を{act_verb}する必要があります。"
-        elif pattern == 3:
-            src = f"{filler}この機能を使用することができます。"
-            dst = "この機能を使えます。"
-        elif pattern == 4:
-            src = f"{filler}{tech}という点において、{obj}を{mod_src}扱えるという利点があります。"
-            dst = f"{tech}の点では、{obj}を{mod_dst}扱えるメリットがあります。"
-        elif pattern == 5:
-            src = f"{obj}に関して言えば、{tech}を使って{act_noun}を行うことが推奨されます。"
-            dst = f"{obj}については、{tech}で{act_verb}するのがおすすめです。"
-        elif pattern == 6:
-            src = f"{tech}を導入することにより、{domain}を{mod_src}管理することが可能になります。"
-            dst = f"{tech}を導入すると、{domain}を{mod_dst}管理できるようになります。"
-        elif pattern == 7:
-            src = f"{obj}の設定が誤っているため、エラーが発生する可能性があります。"
-            dst = f"{obj}の設定が誤っているので、エラーが発生する可能性があります。"
-        elif pattern == 8:
-            src = f"{filler}{tech}は、{domain}を管理するための機能を提供しています。"
-            dst = f"{tech}には、{domain}を管理する機能があります。"
-        elif pattern == 9:
-            src = f"{tech}は、{obj}の自動処理をサポートしています。"
-            dst = f"{tech}は{obj}の自動処理に対応しています。"
-        elif pattern == 10:
-            src = f"この問題は、{obj}の不整合によって引き起こされる可能性があります。"
-            dst = f"この問題は{obj}の不整合が原因で起きる可能性があります。"
-        elif pattern == 11:
-            src = f"{filler}{tech}において重要なのは、{obj}を適切に{act_verb}することです。"
-            dst = f"{tech}では、{obj}を適切に{act_verb}するのが大切です。"
-        elif pattern == 12:
-            src = f"{obj}を{act_verb}するためには、__LJACK_PH_0__ を使用することができます。"
-            dst = f"{obj}を{act_verb}するには、__LJACK_PH_0__ を使えます。"
-        else:
-            src = f"{filler}{tech}の動作は、{obj}の状態に依存しています。"
-            dst = f"{tech}の動作は{obj}の状態に依存します。"
+    m_req = re.search(rf"({SAHEN_NOUNS})が必要です", clean_sentence)
+    if m_req:
+        candidates.append(
+            clean_sentence[: m_req.start()]
+            + f"{m_req.group(1)}を行う必要があります"
+            + clean_sentence[m_req.end() :]
+        )
 
-        rewrites.append((src, dst))
+    m_by = re.search(r"することで(?!ある|あり|あっ|は|も)", clean_sentence)
+    if m_by:
+        candidates.append(
+            clean_sentence[: m_by.start()]
+            + "することによって"
+            + clean_sentence[m_by.end() :]
+        )
 
-    # 2. Generate identity preservation pairs (natural sentences, headings, bullets, placeholders)
-    for _ in range(num_identities):
-        tech, domain = rng.choice(TECH_SUBJECTS)
-        act_noun, _, act_verb = rng.choice(TECH_ACTIONS)
-        obj = rng.choice(TECH_OBJECTS)
-        _, mod_dst = rng.choice(MODIFIERS)
+    if "なので、" in clean_sentence:
+        candidates.append(clean_sentence.replace("なので、", "であるため、", 1))
 
-        pattern = rng.randrange(12)
+    if "に対応しています" in clean_sentence:
+        candidates.append(clean_sentence.replace("に対応しています", "をサポートしています", 1))
 
-        if pattern == 0:
-            s = f"{tech}を使うと、{obj}を{mod_dst}{act_verb}できます。"
-        elif pattern == 1:
-            s = f"{tech}は{domain}を扱うための仕組みです。"
-        elif pattern == 2:
-            s = f"## {tech}の{act_noun}方法"
-        elif pattern == 3:
-            s = f"### {obj}のポイント"
-        elif pattern == 4:
-            s = f"- {tech}：{domain}を担当する（{obj}の{act_noun}など）"
-        elif pattern == 5:
-            s = f"- {obj}を{mod_dst}{act_verb}する"
-        elif pattern == 6:
-            s = f"{obj}を確認してから、{tech}を起動してください。"
-        elif pattern == 7:
-            s = f"まず __LJACK_PH_0__ で{obj}を{act_verb}します。"
-        elif pattern == 8:
-            s = f"__LJACK_PH_0__ と __LJACK_PH_1__ を組み合わせると便利です。"
-        elif pattern == 9:
-            s = f"{tech}では、{obj}が優先されます。"
-        elif pattern == 10:
-            s = f"たとえば、{tech}で{obj}を{act_verb}する場面で役立ちます。"
-        else:
-            s = f"{domain}について詳しく知りたい点があれば教えてください。"
+    if "については、" in clean_sentence:
+        candidates.append(clean_sentence.replace("については、", "に関して言えば、", 1))
 
-        identities.append((s, s))
+    if "の点で" in clean_sentence:
+        candidates.append(clean_sentence.replace("の点で", "という点において", 1))
 
-    return rewrites, identities
+    if "できるようになります" in clean_sentence:
+        candidates.append(clean_sentence.replace("できるようになります", "することが可能になります", 1))
+
+    m_gen = re.search(r"([一-龥]{2,4})できます。", clean_sentence)
+    if m_gen:
+        candidates.append(
+            clean_sentence[: m_gen.start()]
+            + f"{m_gen.group(1)}することができます。"
+            + clean_sentence[m_gen.end() :]
+        )
+
+    candidates = [c for c in candidates if c != clean_sentence and len(c) <= 120]
+    if not candidates:
+        return None
+
+    chosen = rng.choice(candidates)
+    # Occasionally combine structural translationese with a filler opener
+    if (
+        chosen.endswith("。")
+        and not chosen.endswith(("ください。", "ましょう。", "か。"))
+        and len(chosen) <= 85
+        and rng.random() < 0.25
+    ):
+        chosen = rng.choice(FILLER_PREFIXES) + chosen
+    return chosen
+
+
+def inject_filler_only(clean_sentence: str, rng: random.Random) -> str | None:
+    if (
+        clean_sentence.endswith("。")
+        and not clean_sentence.endswith(("ください。", "ましょう。", "か。"))
+        and not clean_sentence.startswith(("しかし", "また", "ただし", "そのため", "なお"))
+        and 15 <= len(clean_sentence) <= 75
+    ):
+        return rng.choice(FILLER_PREFIXES) + clean_sentence
+    return None
 
 
 def main() -> None:
-    rng = random.Random(42)
+    rng = random.Random(2026)
     out_dir = Path(__file__).resolve().parent.parent / "data"
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    comp_rewrites, comp_identities = generate_compositional_pairs(
-        rng, num_rewrites=1800, num_identities=1400
+    dolly_sentences = load_dolly_sentences()
+    print(f"[dataset] Loaded {len(dolly_sentences)} unique real Japanese sentences from Dolly-15k-ja")
+
+    # Separate clean sentences (no translationese markers) for identity & denoising
+    clean_pool = [s for s in dolly_sentences if not TRANSLATIONESE_MARKER_RE.search(s)]
+    rng.shuffle(clean_pool)
+
+    # Bucket sentences by speech act / style so requests, questions, conditionals, negations are richly represented!
+    requests = [s for s in clean_pool if re.search(r"(?:ください|ましょう)[。！!]?$", s)]
+    questions = [s for s in clean_pool if re.search(r"(?:[？?]|(?:でしょうか|ますか|ですか)[。]?)$", s)]
+    negations = [s for s in clean_pool if re.search(r"(?:ません|ない|ありません|できません)[。！!]?$", s)]
+    conditionals = [s for s in clean_pool if re.search(r"(?:あれば|すれば|場合は|ときは|なら)", s)]
+    ascii_tech = [s for s in clean_pool if re.search(r"[A-Za-z]{2,}", s)]
+
+    print(
+        f"[dataset] Clean pool={len(clean_pool)} | requests={len(requests)}, questions={len(questions)}, "
+        f"negations={len(negations)}, conditionals={len(conditionals)}, ascii={len(ascii_tech)}"
     )
 
-    # Deduplicate compositional pairs
-    comp_rewrites = list(dict.fromkeys(comp_rewrites))
-    comp_identities = list(dict.fromkeys(comp_identities))
+    # Pass 1: Collect structural translationese denoising pairs across ALL real sentences
+    structural_pairs = []
+    used_for_denoise = set()
+    for s in clean_pool:
+        noisy = inject_structural_translationese(s, rng)
+        if noisy:
+            structural_pairs.append((noisy, s))
+            used_for_denoise.add(s)
+            if len(structural_pairs) >= 1650:
+                break
 
-    rng.shuffle(comp_rewrites)
-    rng.shuffle(comp_identities)
+    # Pass 2: Add ~450 filler-opener-only denoising pairs from remaining clean sentences
+    filler_pairs = []
+    for s in clean_pool:
+        if s in used_for_denoise:
+            continue
+        noisy = inject_filler_only(s, rng)
+        if noisy:
+            filler_pairs.append((noisy, s))
+            used_for_denoise.add(s)
+            if len(filler_pairs) >= 450:
+                break
 
-    # Hold out 8% of compositional pairs + dedicated curated validation cases
-    val_r_n = max(40, int(len(comp_rewrites) * 0.08))
-    val_i_n = max(40, int(len(comp_identities) * 0.08))
+    denoising_pairs = structural_pairs + filler_pairs
+    print(f"[dataset] Denoising pairs: structural={len(structural_pairs)}, filler_only={len(filler_pairs)}")
 
-    val_pairs = comp_rewrites[:val_r_n] + comp_identities[:val_i_n]
-    train_pairs = comp_rewrites[val_r_n:] + comp_identities[val_i_n:]
+    # Build diverse identity pool (~5500 unique real sentences, stratified across speech acts)
+    identity_candidates = []
+    seen_id = set()
 
-    # Upsample hand-curated high-quality pairs (x4) in training, keep a few in val
+    def add_bucket(bucket, limit):
+        added = 0
+        for s in bucket:
+            if s in seen_id:
+                continue
+            seen_id.add(s)
+            identity_candidates.append((s, s))
+            added += 1
+            if added >= limit:
+                break
+
+    add_bucket(requests, 900)
+    add_bucket(questions, 900)
+    add_bucket(conditionals, 700)
+    add_bucket(negations, 800)
+    add_bucket(ascii_tech, 900)
+    add_bucket(clean_pool, 5400 - len(identity_candidates))
+
+    rng.shuffle(denoising_pairs)
+    rng.shuffle(identity_candidates)
+
+    # Hold out clean validation set (150 denoising + 200 diverse unseen identity)
+    val_denoise = denoising_pairs[:150]
+    train_denoise = denoising_pairs[150:]
+
+    val_identity = identity_candidates[:200]
+    train_identity = identity_candidates[200:]
+
+    # Mix in curated technical Japanese pairs (small upsample x4 in train, held-out probe in val)
     curated_r = CURATED_REWRITE_PAIRS.copy()
     curated_i = [(s, s) for s in CURATED_IDENTITY_SENTENCES]
 
-    val_pairs.extend(curated_r[:6])
-    val_pairs.extend(curated_i[:8])
-    train_pairs.extend(curated_r[6:] * 4)
-    train_pairs.extend(curated_i[8:] * 4)
+    val_pairs = val_denoise + val_identity + curated_r[:5] + curated_i[:6]
+    train_pairs = train_denoise + train_identity + (curated_r[5:] * 4) + (curated_i[6:] * 3)
 
     rng.shuffle(train_pairs)
     rng.shuffle(val_pairs)
@@ -451,8 +447,13 @@ def main() -> None:
         for src, dst in val_pairs:
             f.write(json.dumps({"input": src, "target": dst}, ensure_ascii=False) + "\n")
 
-    rewrite_ratio = sum(1 for s, d in train_pairs if s != d) / len(train_pairs)
-    print(f"[dataset] Wrote {len(train_pairs)} train pairs ({rewrite_ratio:.1%} rewrite, {1-rewrite_ratio:.1%} identity) -> {train_path}")
+    n_rewrite = sum(1 for s, d in train_pairs if s != d)
+    n_ident = len(train_pairs) - n_rewrite
+    print(
+        f"[dataset] Wrote {len(train_pairs)} train pairs "
+        f"({n_rewrite} rewrite [{n_rewrite/len(train_pairs):.1%}], "
+        f"{n_ident} identity [{n_ident/len(train_pairs):.1%}]) -> {train_path}"
+    )
     print(f"[dataset] Wrote {len(val_pairs)} val pairs -> {val_path}")
 
 

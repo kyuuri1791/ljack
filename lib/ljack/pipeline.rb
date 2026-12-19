@@ -12,6 +12,9 @@ module Ljack
     MARKDOWN_PREFIX_RE = /\A([ \t]*(?:\#{1,6}[ \t]+|[-*+][ \t]+|\d+\.[ \t]+|>[ \t]+))/
     HEADING_PREFIX_RE = /\A[ \t]*\#{1,6}[ \t]+/
     NEGATION_RE = /(?:ない|ません|なく|せず|ずに|禁止|不可|不要|非対応|無効|できません|できない|ありません)/
+    REQUEST_ENDING_RE = /(?:ください|ましょう)[。！!]?\z/
+    QUESTION_ENDING_RE = /(?:[？?]|(?:でしょうか|ますか|ですか)[。]?)\z/
+    STUTTER_RE = /(.{2,12}?)\1/
     NUMBER_RE = /\d+(?:\.\d+)?/
     ASCII_TERM_RE = /[A-Za-z][A-Za-z0-9_.\-]{1,}/
 
@@ -96,10 +99,8 @@ module Ljack
       clean_masked = strip_placeholders(masked, placeholders)
       clean_candidate = strip_placeholders(candidate, placeholders)
 
-      # Preserve ASCII technical identifiers (CSS, HTML, Docker, JavaScript, Web, flexbox, etc.)
-      clean_masked.scan(ASCII_TERM_RE).uniq.each do |term|
-        return false unless clean_candidate.include?(term)
-      end
+      # Preserve ASCII technical identifiers exactly (catches CSS->CSSS, Docker->Devcker, etc.)
+      return false unless clean_masked.scan(ASCII_TERM_RE) == clean_candidate.scan(ASCII_TERM_RE)
 
       # Preserve numeric literals (32px, 404, 3.14, 10, etc.)
       return false unless clean_masked.scan(NUMBER_RE) == clean_candidate.scan(NUMBER_RE)
@@ -107,11 +108,45 @@ module Ljack
       # Preserve negation / polarity so meaning is not inverted
       return false unless clean_masked.match?(NEGATION_RE) == clean_candidate.match?(NEGATION_RE)
 
+      # Preserve request & question speech-act mood (e.g. 「〜ください」 must not turn into 「〜ことがあります」)
+      return false if clean_masked.match?(REQUEST_ENDING_RE) && !clean_candidate.match?(REQUEST_ENDING_RE)
+      return false if clean_masked.match?(QUESTION_ENDING_RE) && !clean_candidate.match?(QUESTION_ENDING_RE)
+
+      # Reject newly introduced stutter / phrase repetition (e.g. 「ことがあることが」「ですです」)
+      return false if has_new_stutter?(clean_candidate, clean_masked)
+
       # Reject degenerate empty/severe-truncation or runaway outputs
       return false if masked.length >= 12 && candidate.length < (masked.length * 0.3)
       return false if candidate.length > (masked.length * 2.5 + 32)
 
+      # Reject hallucinated drift whose character overlap with source is too low
+      return false if clean_masked.length >= 12 && char_precision(clean_candidate, clean_masked) < 0.50
+
       true
+    end
+
+    def has_new_stutter?(candidate, source)
+      candidate.scan(STUTTER_RE).any? do |(unit)|
+        repeated = "#{unit}#{unit}"
+        !source.include?(repeated)
+      end
+    end
+
+    def char_precision(candidate, source)
+      return 1.0 if candidate.empty?
+
+      source_counts = Hash.new(0)
+      source.each_char { |ch| source_counts[ch] += 1 }
+
+      matched = 0
+      candidate.each_char do |ch|
+        if source_counts[ch] > 0
+          matched += 1
+          source_counts[ch] -= 1
+        end
+      end
+
+      matched.to_f / candidate.length
     end
 
     def strip_placeholders(text, placeholders)
