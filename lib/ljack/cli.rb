@@ -8,7 +8,6 @@ require_relative "model_store"
 require_relative "pipeline"
 require_relative "proxy/server"
 require_relative "onnx/demo_model_builder"
-require_relative "onnx/seq2seq"
 
 module Ljack
   class CLI
@@ -55,7 +54,7 @@ module Ljack
         [ljack] Starting async + Ractor SSE reverse proxy
           listen:   #{config.listen_url}
           upstream: #{config.upstream_url}
-          workers:  #{config.ractor_workers} Ractors (Ruby #{RUBY_VERSION} Ractor::Port)
+          workers:  #{config.ractor_workers.to_i > 0 ? "#{config.ractor_workers} Ractors (Ruby #{RUBY_VERSION} Ractor::Port)" : "0 (direct main-thread mode)"}
           rules:    #{config.enable_rules ? "enabled" : "disabled"}
           onnx:     #{config.enable_onnx ? "#{config.model_dir} (#{pipeline.onnx_worker.seq2seq.mode})" : "disabled"}
 
@@ -97,13 +96,15 @@ module Ljack
       tag = nil
       asset = Ljack::ModelStore::DEFAULT_ASSET_NAME
       dest_dir = Ljack::ModelStore.default_model_dir
+      expected_sha256 = nil
 
       parser = OptionParser.new do |o|
         o.banner = "Usage: ljack download-model [URL] [options]"
-        o.on("--github OWNER/REPO", "Download release asset from GitHub Releases (e.g. kyuuril/ljack)") { |v| github_repo = v }
+        o.on("--github OWNER/REPO", "Download release asset from GitHub Releases (e.g. kyuuri1791/ljack)") { |v| github_repo = v }
         o.on("--tag TAG", "Release tag (default: latest release)") { |v| tag = v }
         o.on("--asset NAME", "Release asset filename (default: #{Ljack::ModelStore::DEFAULT_ASSET_NAME})") { |v| asset = v }
         o.on("--dest DIR", "Destination directory (default: #{dest_dir})") { |v| dest_dir = v }
+        o.on("--sha256 HEX", "Expected SHA-256 hex digest (auto-checks <url>.sha256 if omitted)") { |v| expected_sha256 = v }
         o.on("-h", "--help", "Show help") do
           puts o
           exit 0
@@ -123,7 +124,11 @@ module Ljack
         exit 1
       end
 
-      installed = Ljack::ModelStore.download_and_extract(url, dest_dir: dest_dir)
+      installed = Ljack::ModelStore.download_and_extract(
+        url,
+        dest_dir: dest_dir,
+        expected_sha256: expected_sha256
+      )
       puts "Ready! Start proxy with:"
       puts "  ljack serve --log-rewrites"
       puts "(auto-detected model: #{installed})"
@@ -163,7 +168,7 @@ module Ljack
           opts[:enable_onnx] = true
         end
         o.on("--no-onnx", "Disable ONNX Seq2Seq even if a cached model exists (rules-only mode)") { disable_onnx = true }
-        o.on("--workers N", Integer, "Number of Ractor workers (default: 2)") { |v| opts[:ractor_workers] = v }
+        o.on("--workers N", Integer, "Number of Ractor workers (default: 2; 0 = direct main thread)") { |v| opts[:ractor_workers] = v }
         o.on("--no-rules", "Disable rule-based Japanese naturalizer") { opts[:enable_rules] = false }
         o.on("--max-new-tokens N", Integer, "Max new tokens for ONNX Seq2Seq decoding (default: 128)") { |v| opts[:max_new_tokens] = v }
         o.on("--repetition-penalty F", Float, "Repetition penalty for ONNX decoding (default: 1.0)") { |v| opts[:repetition_penalty] = v }

@@ -12,17 +12,28 @@ class RactorPoolTest < Minitest::Test
     @pool.shutdown
   end
 
-  def test_rule_transform_preserves_inline_code_and_urls
-    input = "重要な点として、`foo.することができます` と https://example.com/test を使用することができます。"
+  def test_rule_transform_preserves_inline_code_backslashes_and_urls
+    input = '重要な点として、`a\\0b` と `\&\\1` と `foo.することができます` と https://example.com/test を使用することができます。'
     out = @pool.rule_transform(input)
-    assert_equal "`foo.することができます` と https://example.com/test を使えます。", out
+    assert_equal '`a\\0b` と `\&\\1` と `foo.することができます` と https://example.com/test を使えます。', out
   end
 
-  def test_select_greedy_runs_in_ractor_with_repetition_penalty
-    logits = [0.1, 5.0, 4.0, 0.2]
-    assert_equal 1, @pool.select_greedy(logits, [], repetition_penalty: 1.0)
-    # Penalizing token 1 (5.0 / 2.0 = 2.5 < 4.0) should select token 2
-    assert_equal 2, @pool.select_greedy(logits, [1], repetition_penalty: 2.0)
+  def test_pipeline_direct_mode_with_zero_workers_and_guards
+    config = Ljack::Config.new(ractor_workers: 0, enable_rules: true, enable_onnx: false)
+    pipeline = Ljack::Pipeline.new(config)
+    begin
+      assert_nil pipeline.ractor_pool
+      assert_equal '`a\\0b` を使えます。', pipeline.transform('重要な点として、`a\\0b` を使用することができます。')
+
+      # Verify number, negation, and ASCII guards directly
+      refute pipeline.send(:valid_onnx_output?, "文字サイズは16pxです。", "文字サイズは32pxです。", [])
+      refute pipeline.send(:valid_onnx_output?, "この設定は保存できます。", "この設定は保存できません。", [])
+      refute pipeline.send(:valid_onnx_output?, "Devckerを使えます。", "Dockerを使えます。", [])
+      assert pipeline.send(:valid_onnx_output?, "文字サイズは32pxです。", "文字サイズは32pxです。", [])
+      assert pipeline.send(:valid_onnx_output?, "この設定は保存できません。", "この設定は保存できません。", [])
+    ensure
+      pipeline.shutdown
+    end
   end
 
   def test_concurrent_calls_inside_async_do_not_block_fiber_scheduler

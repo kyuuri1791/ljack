@@ -45,17 +45,20 @@ class ModelStoreTest < Minitest::Test
       tarball_path = File.join(tmp, "model.tar.gz")
       create_tar_gz_from_dir(src_model, tarball_path)
       tarball_bytes = File.binread(tarball_path)
+      expected_sha = Digest::SHA256.hexdigest(tarball_bytes)
 
       dest_dir = File.join(tmp, "installed_model")
       server_url = "http://127.0.0.1:18991"
 
-      # Serve a 302 redirect on /latest -> /blob.tar.gz just like GitHub Releases
+      # Serve a 302 redirect on /latest -> /blob.tar.gz + sidecar .sha256 just like GitHub Releases
       server_thread = Thread.new do
         Async do |task|
           ep = Async::HTTP::Endpoint.parse(server_url)
           server = Async::HTTP::Server.for(ep) do |req|
             if req.path == "/latest"
               Protocol::HTTP::Response[302, { "location" => "#{server_url}/blob.tar.gz" }, []]
+            elsif req.path == "/latest.sha256"
+              Protocol::HTTP::Response[200, { "content-type" => "text/plain" }, ["#{expected_sha}  model.tar.gz\n"]]
             elsif req.path == "/blob.tar.gz"
               Protocol::HTTP::Response[
                 200,
@@ -68,13 +71,27 @@ class ModelStoreTest < Minitest::Test
           end
 
           st = task.async { server.run }
-          sleep 0.5
+          sleep 0.6
           st.stop
         end
       end
 
       sleep 0.05
       installed = Ljack::ModelStore.download_and_extract("#{server_url}/latest", dest_dir: dest_dir, io: nil)
+
+      # Verify mismatching explicit SHA-256 is rejected before extraction
+      bad_dest = File.join(tmp, "bad_model")
+      err = assert_raises(Ljack::Error) do
+        Ljack::ModelStore.download_and_extract(
+          "#{server_url}/latest",
+          dest_dir: bad_dest,
+          expected_sha256: "0" * 64,
+          io: nil
+        )
+      end
+      assert_includes err.message, "SHA-256 mismatch"
+      refute Dir.exist?(bad_dest)
+
       server_thread.join(2)
 
       assert_equal dest_dir, installed

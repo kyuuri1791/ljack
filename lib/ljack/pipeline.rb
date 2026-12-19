@@ -1,24 +1,25 @@
 # frozen_string_literal: true
 
 require_relative "ractor_pool"
-require_relative "onnx/inference_worker"
+require_relative "text/masker"
+require_relative "text/rule_naturalizer"
 
 module Ljack
   # End-to-end text transformation pipeline combining:
-  #   1. RactorPool: Pure Ruby placeholder masking + optional rule-based naturalization
+  #   1. RactorPool (when ractor_workers >= 1) or direct Main-Ractor execution (--workers 0):
+  #      Pure Ruby placeholder masking + optional rule-based naturalization
   #   2. Onnx::InferenceWorker: Optional Pure Ruby ONNX Seq2Seq autoregressive decoding
-  #   3. RactorPool: Placeholder restoration
+  #   3. Post-ONNX rule polish + placeholder restoration
   class Pipeline
     attr_reader :config, :ractor_pool, :onnx_worker
 
     def initialize(config)
       @config = config
-      @ractor_pool = RactorPool.new(size: config.ractor_workers)
+      @ractor_pool = config.ractor_workers.to_i > 0 ? RactorPool.new(size: config.ractor_workers.to_i) : nil
       @onnx_worker = nil
 
       if config.enable_onnx && config.model_dir
-        # Offload logit argmax to RactorPool only for larger vocabularies (>= 8192)
-        # where parallel/isolated Ruby array scan outweighs IPC copy cost.
+        require_relative "onnx/inference_worker"
         @onnx_worker = Onnx::InferenceWorker.new(
           config.model_dir,
           intra_op_num_threads: config.onnx_intra_op_threads
@@ -43,8 +44,8 @@ module Ljack
 
       is_heading = md_prefix.match?(HEADING_PREFIX_RE)
 
-      # Stage 1 (Ractor): Mask inline code / URLs and optionally apply rule naturalizer
-      masked, placeholders = @ractor_pool.preprocess(body, apply_rules: @config.enable_rules)
+      # Stage 1 (RactorPool or direct): Mask inline code / URLs and optionally apply rule naturalizer
+      masked, placeholders = run_preprocess(body, apply_rules: @config.enable_rules)
 
       # Stage 2 (ONNX Seq2Seq Pure Ruby loop, optional): Rewrite masked prose (skip headings)
       rewritten =
@@ -63,8 +64,8 @@ module Ljack
           masked
         end
 
-      # Stage 3 (Ractor): Optional post-ONNX rule polish + restore inline code / URLs
-      restored_body = @ractor_pool.postprocess(
+      # Stage 3 (RactorPool or direct): Optional post-ONNX rule polish + restore inline code / URLs
+      restored_body = run_postprocess(
         rewritten,
         placeholders,
         apply_rules: @config.enable_rules && !@onnx_worker.nil? && !is_heading
@@ -80,13 +81,36 @@ module Ljack
 
     def shutdown
       @onnx_worker&.shutdown
-      @ractor_pool.shutdown
+      @ractor_pool&.shutdown
     end
 
     private
 
+    def run_preprocess(text, apply_rules:)
+      if @ractor_pool
+        @ractor_pool.preprocess(text, apply_rules: apply_rules)
+      else
+        masked, placeholders = Text::Masker.mask(text)
+        masked = Text::RuleNaturalizer.call(masked) if apply_rules
+        [masked, placeholders]
+      end
+    end
+
+    def run_postprocess(text, placeholders, apply_rules:)
+      if @ractor_pool
+        @ractor_pool.postprocess(text, placeholders, apply_rules: apply_rules)
+      else
+        out = apply_rules ? Text::RuleNaturalizer.call(text) : text
+        Text::Masker.unmask(out, placeholders)
+      end
+    end
+
+    NEGATION_RE = /(?:ない|ません|なく|せず|ずに|禁止|不可|不要|非対応|無効|できません|できない|ありません)/
+    NUMBER_RE = /\d+(?:\.\d+)?/
+    ASCII_TERM_RE = /[A-Za-z][A-Za-z0-9_.\-]{1,}/
+
     # Guards against Seq2Seq models corrupting/dropping placeholders, ASCII tech terms,
-    # or producing severely truncated / runaway outputs.
+    # numbers, negation polarity, or producing severely truncated / runaway outputs.
     def valid_onnx_output?(candidate, masked, placeholders)
       return false if candidate.nil? || candidate.strip.empty?
 
@@ -95,17 +119,37 @@ module Ljack
         return false unless candidate.include?(token)
       end
 
+      # Strip placeholders before checking numbers & ASCII identifiers so placeholder indices
+      # (__LJACK_PH_0__) don't interfere with numeric/identifier checks.
+      clean_masked = strip_placeholders(masked, placeholders)
+      clean_candidate = strip_placeholders(candidate, placeholders)
+
       # Preserve ASCII technical identifiers (CSS, HTML, Docker, JavaScript, Web, flexbox, etc.)
-      masked.scan(/[A-Za-z][A-Za-z0-9_.\-]{1,}/).uniq.each do |term|
-        next if term.start_with?(Text::Masker::PLACEHOLDER_PREFIX)
-        return false unless candidate.include?(term)
+      clean_masked.scan(ASCII_TERM_RE).uniq.each do |term|
+        return false unless clean_candidate.include?(term)
       end
+
+      # Preserve numeric literals (32px, 404, 3.14, 10, etc.)
+      return false unless clean_masked.scan(NUMBER_RE) == clean_candidate.scan(NUMBER_RE)
+
+      # Preserve negation / polarity so meaning is not inverted
+      return false unless clean_masked.match?(NEGATION_RE) == clean_candidate.match?(NEGATION_RE)
 
       # Reject degenerate empty/severe-truncation or runaway outputs
       return false if masked.length >= 12 && candidate.length < (masked.length * 0.3)
       return false if candidate.length > (masked.length * 2.5 + 32)
 
       true
+    end
+
+    def strip_placeholders(text, placeholders)
+      return text if placeholders.nil? || placeholders.empty?
+
+      s = text.dup
+      placeholders.each_index do |idx|
+        s.gsub!("#{Text::Masker::PLACEHOLDER_PREFIX}#{idx}#{Text::Masker::PLACEHOLDER_SUFFIX}", "")
+      end
+      s
     end
   end
 end

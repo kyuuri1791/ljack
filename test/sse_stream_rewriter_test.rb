@@ -80,4 +80,59 @@ class SseStreamRewriterTest < Minitest::Test
     end
     assert_equal ['{"cmd":"echo することができます"}'], tool_deltas
   end
+
+  def test_bypasses_indented_tilde_and_four_backtick_code_fences
+    rewriter = Ljack::Sse::StreamRewriter.new(
+      transformer: ->(s) { Ljack::Text::RuleNaturalizer.call(s) }
+    )
+
+    markdown = <<~MD
+      - リスト内でも使用することができます。
+        ```ruby
+        # indented することができます must stay verbatim
+        ```
+      ~~~bash
+      # tilde することができます must stay verbatim
+      ~~~
+      ````markdown
+      ```ruby
+      # nested 4-backtick することができます must stay verbatim
+      ```
+      ````
+      フェンス外は確認することができます。
+    MD
+
+    raw_stream = +""
+    raw_stream << sse("content_block_start", { "type" => "content_block_start", "index" => 0, "content_block" => { "type" => "text", "text" => "" } })
+    raw_stream << sse("content_block_delta", { "type" => "content_block_delta", "index" => 0, "delta" => { "type" => "text_delta", "text" => markdown } })
+    raw_stream << sse("content_block_stop", { "type" => "content_block_stop", "index" => 0 })
+
+    output = +""
+    raw_stream.bytes.each_slice(19) { |slice| output << rewriter.feed(slice.pack("C*")) }
+    output << rewriter.finish
+
+    text = collect_text_deltas(output).join
+    assert_includes text, "- リスト内でも使用できます。\n"
+    assert_includes text, "# indented することができます must stay verbatim"
+    assert_includes text, "# tilde することができます must stay verbatim"
+    assert_includes text, "# nested 4-backtick することができます must stay verbatim"
+    assert_includes text, "フェンス外は確認できます。\n"
+  end
+
+  def test_inline_triple_backticks_do_not_start_code_fence
+    rewriter = Ljack::Sse::StreamRewriter.new(
+      transformer: ->(s) { Ljack::Text::RuleNaturalizer.call(s) }
+    )
+
+    markdown = "```inline``` を使用することができます。\n次の行も確認することができます。\n"
+    raw_stream = +""
+    raw_stream << sse("content_block_start", { "type" => "content_block_start", "index" => 0, "content_block" => { "type" => "text", "text" => "" } })
+    raw_stream << sse("content_block_delta", { "type" => "content_block_delta", "index" => 0, "delta" => { "type" => "text_delta", "text" => markdown } })
+    raw_stream << sse("content_block_stop", { "type" => "content_block_stop", "index" => 0 })
+
+    output = rewriter.feed(raw_stream) + rewriter.finish
+    text = collect_text_deltas(output).join
+    assert_includes text, "```inline``` を使えます。\n"
+    assert_includes text, "次の行も確認できます。\n"
+  end
 end

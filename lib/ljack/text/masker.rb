@@ -36,7 +36,8 @@ module Ljack
         restored = text.dup
         placeholders.each_with_index do |original, idx|
           token = "#{PLACEHOLDER_PREFIX}#{idx}#{PLACEHOLDER_SUFFIX}"
-          restored.gsub!(token, original)
+          # Block form prevents String#gsub from interpreting \0, \\, \& in `original`
+          restored.gsub!(token) { original }
         end
         restored
       end

@@ -6,6 +6,65 @@ require_relative "logit_selector"
 
 module Ljack
   module Onnx
+    # Wraps OnnxRuntime's `OrtApi::Run` C function pointer with `blocking: true` so Ruby's
+    # FFI releases the GVL during native ONNX Runtime execution, keeping `Async` Fiber loops
+    # responsive even under concurrent SSE requests.
+    module GvlReleasePatch
+      def run_with_ort_values(output_names, input_feed, log_severity_level: nil, log_verbosity_level: nil, logid: nil, terminate: nil)
+        input_tensor = ::FFI::MemoryPointer.new(:pointer, input_feed.size)
+        input_tensor.write_array_of_pointer(input_feed.values)
+
+        output_names ||= @outputs.map { |v| v[:name] }
+
+        output_tensor = ::FFI::MemoryPointer.new(:pointer, output_names.size)
+        refs = []
+        input_node_names = create_node_names(input_feed.keys.map(&:to_s), refs)
+        output_node_names = create_node_names(output_names.map(&:to_s), refs)
+
+        run_options = ::OnnxRuntime::Pointer.new(api[:ReleaseRunOptions])
+        check_status api[:CreateRunOptions].call(run_options.ref)
+
+        check_status api[:RunOptionsSetRunLogSeverityLevel].call(run_options, log_severity_level) if log_severity_level
+        check_status api[:RunOptionsSetRunLogVerbosityLevel].call(run_options, log_verbosity_level) if log_verbosity_level
+        check_status api[:RunOptionsSetRunTag].call(run_options, logid) if logid
+        check_status api[:RunOptionsSetTerminate].call(run_options) if terminate
+
+        run_fn = (@_ljack_blocking_run ||= build_blocking_run_fn)
+        check_status run_fn.call(
+          @session,
+          run_options,
+          input_node_names,
+          input_tensor,
+          input_feed.size,
+          output_node_names,
+          output_names.size,
+          output_tensor
+        )
+
+        output_tensor.read_array_of_pointer(output_names.size).map { |v| ::OnnxRuntime::OrtValue.new(v) }
+      end
+
+      private
+
+      def build_blocking_run_fn
+        raw_fn = api[:Run]
+        if raw_fn.respond_to?(:address) && raw_fn.address != 0
+          ::FFI::Function.new(
+            :pointer,
+            %i[pointer pointer pointer pointer size_t pointer size_t pointer],
+            ::FFI::Pointer.new(raw_fn.address),
+            blocking: true
+          )
+        else
+          raw_fn
+        end
+      end
+    end
+
+    unless ::OnnxRuntime::InferenceSession.ancestors.include?(GvlReleasePatch)
+      ::OnnxRuntime::InferenceSession.prepend(GvlReleasePatch)
+    end
+
     # Pure Ruby autoregressive Seq2Seq inference loop on top of OnnxRuntime::InferenceSession.
     #
     # Supports Optimum-exported Encoder-Decoder models in 3 layouts:

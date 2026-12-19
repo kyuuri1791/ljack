@@ -4,6 +4,12 @@ require_relative "test_helper"
 require "async"
 
 class OnnxSeq2SeqTest < Minitest::Test
+  def test_logit_selector_repetition_penalty
+    logits = [0.1, 5.0, 4.0, 0.2]
+    assert_equal 1, Ljack::Onnx::LogitSelector.select_greedy(logits, [], repetition_penalty: 1.0)
+    assert_equal 2, Ljack::Onnx::LogitSelector.select_greedy(logits, [1], repetition_penalty: 2.0)
+  end
+
   def test_demo_model_runs_pure_ruby_seq2seq_loop
     Dir.mktmpdir do |dir|
       Ljack::Onnx::DemoModelBuilder.build(dir)

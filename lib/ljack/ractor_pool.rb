@@ -2,16 +2,14 @@
 
 require_relative "text/masker"
 require_relative "text/rule_naturalizer"
-require_relative "onnx/logit_selector"
 
 module Ljack
   # Persistent Ruby 4.0 Ractor worker pool built on `Ractor::Port`.
   #
   # Because `Ractor::Port#receive` blocks the OS thread (and would otherwise stall
-  # `Async`'s Fiber scheduler), replies are collected by a tiny dedicated dispatcher
-  # Thread in the main Ractor and delivered to waiting callers via per-job `IO.pipe`
-  # wakeups — making `#call` 100% non-blocking inside `Async` Fibers while also
-  # working seamlessly in plain synchronous Ruby code.
+  # `Async`'s Fiber scheduler), replies are collected by a dedicated dispatcher Thread
+  # in the main Ractor and delivered via Fiber-scheduler-aware `Thread::Queue` wakeups
+  # (zero `IO.pipe` file descriptors per job).
   class RactorPool
     attr_reader :size
 
@@ -35,35 +33,31 @@ module Ljack
 
     # Dispatch a Pure Ruby operation to a worker Ractor and wait non-blockingly for the result.
     # Supported ops:
-    #   :preprocess        -> { text: String, apply_rules: Boolean } => [masked_text, placeholders]
-    #   :postprocess       -> { text: String, placeholders: Array }  => restored_text
-    #   :rule_transform    -> { text: String }                       => rewritten_text
-    #   :select_greedy     -> { logits: Array, generated_ids: Array, repetition_penalty: Float } => Integer
+    #   :preprocess     -> { text: String, apply_rules: Boolean } => [masked_text, placeholders]
+    #   :postprocess    -> { text: String, placeholders: Array, apply_rules: Boolean } => restored_text
+    #   :rule_transform -> { text: String } => rewritten_text
     def call(op, payload)
       raise "RactorPool is closed" if @closed
 
-      reader, writer = IO.pipe
+      reply_queue = Thread::Queue.new
       job_id = nil
       inbox = nil
 
       @mutex.synchronize do
         @next_job_id += 1
         job_id = @next_job_id
-        @pending[job_id] = { writer: writer, result: nil, error: nil }
+        @pending[job_id] = reply_queue
         inbox = @inboxes[@rr_index % @inboxes.length]
         @rr_index += 1
       end
 
       inbox.send([job_id, op, payload, @reply_port])
 
-      # Reading 1 byte from IO.pipe yields cleanly to Async's Fiber scheduler if active!
-      reader.read(1)
-      reader.close
+      # Yields cleanly to Async's Fiber scheduler if active, with zero pipe FDs!
+      status, value = reply_queue.pop
+      raise RuntimeError.new(value) if status == :error
 
-      entry = @mutex.synchronize { @pending.delete(job_id) }
-      raise entry[:error] if entry[:error]
-
-      entry[:result]
+      value
     end
 
     def preprocess(text, apply_rules: true)
@@ -76,17 +70,6 @@ module Ljack
 
     def rule_transform(text)
       call(:rule_transform, { text: text })
-    end
-
-    def select_greedy(logits, generated_ids = nil, repetition_penalty: 1.0)
-      call(
-        :select_greedy,
-        {
-          logits: logits,
-          generated_ids: generated_ids,
-          repetition_penalty: repetition_penalty
-        }
-      )
     end
 
     def shutdown
@@ -138,12 +121,6 @@ module Ljack
                   masked, placeholders = Ljack::Text::Masker.mask(payload[:text])
                   rewritten = Ljack::Text::RuleNaturalizer.call(masked)
                   Ljack::Text::Masker.unmask(rewritten, placeholders)
-                when :select_greedy
-                  Ljack::Onnx::LogitSelector.select_greedy(
-                    payload[:logits],
-                    payload[:generated_ids],
-                    repetition_penalty: payload[:repetition_penalty]
-                  )
                 else
                   raise ArgumentError, "Unknown RactorPool op: #{op.inspect}"
                 end
@@ -169,28 +146,8 @@ module Ljack
           break if msg == :shutdown
 
           job_id, status, value = msg
-          writer = nil
-
-          @mutex.synchronize do
-            entry = @pending[job_id]
-            next unless entry
-
-            if status == :ok
-              entry[:result] = value
-            else
-              entry[:error] = RuntimeError.new(value)
-            end
-            writer = entry[:writer]
-          end
-
-          if writer
-            begin
-              writer.write("1")
-              writer.close
-            rescue IOError
-              nil
-            end
-          end
+          reply_queue = @mutex.synchronize { @pending.delete(job_id) }
+          reply_queue << [status, value] if reply_queue
         end
       rescue Ractor::ClosedError
         nil

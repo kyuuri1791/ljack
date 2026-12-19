@@ -11,11 +11,10 @@ module Ljack
     #   inside a content block whose `type == "text"`.
     # - `tool_use`, `thinking`, `input_json_delta`, etc. pass through untouched.
     # - Buffers text until a sentence delimiter (`。`, `！`, `？`, `\n`) or max_buffer_chars.
-    # - Detects Markdown fenced code blocks (```) via a line-start state machine
-    #   and streams code block contents verbatim without rewriting.
+    # - Detects CommonMark fenced code blocks (indented fences, `~~~`, 3+ backticks/tildes,
+    #   nested fences where closing requires same char and >= opening length) and streams
+    #   code block contents verbatim without rewriting.
     class StreamRewriter
-      FENCE_MARKER = "```"
-
       def initialize(transformer:, delimiters: /[。！？\n]/, max_buffer_chars: 400)
         @transformer = transformer
         @delimiters = delimiters
@@ -26,11 +25,7 @@ module Ljack
         @block_types = {}
         @active_text_index = nil
 
-        # Text buffering & code fence state
-        @buffer = +""
-        @in_code_fence = false
-        @at_line_start = true
-        @pending_ticks = +""
+        reset_text_state!
       end
 
       # Feed raw HTTP chunk bytes; returns rewritten SSE string chunks to emit downstream.
@@ -86,7 +81,6 @@ module Ljack
           @active_text_index = index
           initial_text = payload.dig("content_block", "text")
           if initial_text && !initial_text.empty?
-            # Keep block start empty and push initial text through our state machine
             modified = payload.dup
             modified["content_block"] = payload["content_block"].merge("text" => "")
             start_sse = build_sse_event("content_block_start", modified)
@@ -135,7 +129,6 @@ module Ljack
             emitted = process_char_in_fence(ch)
             fence_chunk << emitted unless emitted.empty?
             unless @in_code_fence
-              # Just exited fence: emit accumulated code chunk immediately
               output << emit_text_delta(index, fence_chunk) unless fence_chunk.empty?
               fence_chunk.clear
             end
@@ -148,72 +141,197 @@ module Ljack
         output
       end
 
+      # Outside a code fence, detect CommonMark opening fences:
+      #   [ \t]* (`{3,} | ~{3,}) info_string \n
+      # (For backtick fences, CommonMark forbids backticks in info_string so inline
+      #  code like ```foo``` on one line is NOT misclassified as a fence.)
       def process_char_outside_fence(index, ch)
         output = +""
 
-        # Track potential ``` fence opener at the start of a line
-        if @at_line_start && ch == "`"
-          @pending_ticks << ch
-          if @pending_ticks == FENCE_MARKER
-            # Entering a fenced code block: flush prose buffer first, then emit fence verbatim
-            output << flush_prose_buffer!(index)
-            @in_code_fence = true
-            @at_line_start = false
-            output << emit_text_delta(index, @pending_ticks)
-            @pending_ticks.clear
+        # State 1: Collecting optional leading whitespace at line start
+        if @line_phase == :indent
+          if ch == " " || ch == "\t"
+            @pending_indent << ch
+            return output
+          elsif ch == "`" || ch == "~"
+            @pending_fence_chars << ch
+            @line_phase = :fence_chars
+            return output
+          else
+            # Normal prose line start
+            @buffer << @pending_indent
+            @pending_indent.clear
+            @line_phase = :body
+            return append_prose_char(index, ch)
           end
-          return output
         end
 
-        unless @pending_ticks.empty?
-          @buffer << @pending_ticks
-          @pending_ticks.clear
+        # State 2: Collecting consecutive fence characters (` or ~)
+        if @line_phase == :fence_chars
+          if ch == @pending_fence_chars[0]
+            @pending_fence_chars << ch
+            return output
+          elsif @pending_fence_chars.length >= 3
+            if ch == "\n"
+              # Immediate opening fence with empty info string
+              return enter_code_fence!(index, "\n")
+            else
+              @pending_info << ch
+              @line_phase = :fence_info
+              return output
+            end
+          else
+            # Fewer than 3 fence chars -> inline code or normal text
+            @buffer << @pending_indent << @pending_fence_chars
+            @pending_indent.clear
+            @pending_fence_chars.clear
+            @line_phase = :body
+            return append_prose_char(index, ch)
+          end
         end
 
-        @buffer << ch
-        @at_line_start = (ch == "\n")
-
-        if ch.match?(@delimiters) || @buffer.length >= @max_buffer_chars
-          output << flush_prose_buffer!(index)
+        # State 3: Buffering info string of a candidate opening fence until \n
+        if @line_phase == :fence_info
+          if ch == "\n"
+            if @pending_fence_chars[0] == "`" && @pending_info.include?("`")
+              # CommonMark: backtick fence info string cannot contain backticks (inline code)
+              raw_line = "#{@pending_indent}#{@pending_fence_chars}#{@pending_info}\n"
+              clear_pending_fence!
+              @line_phase = :indent
+              @buffer << raw_line
+              return flush_prose_buffer!(index)
+            else
+              return enter_code_fence!(index, "\n")
+            end
+          else
+            @pending_info << ch
+            return output
+          end
         end
 
+        # State 4: Normal prose body
+        append_prose_char(index, ch)
+      end
+
+      def enter_code_fence!(index, trailing)
+        output = +""
+        output << flush_prose_buffer!(index)
+
+        fence_line = "#{@pending_indent}#{@pending_fence_chars}#{@pending_info}#{trailing}"
+        @fence_char = @pending_fence_chars[0]
+        @fence_len = @pending_fence_chars.length
+        clear_pending_fence!
+
+        @in_code_fence = true
+        @close_phase = :indent
+        @close_buf = +""
+        @close_count = 0
+
+        output << emit_text_delta(index, fence_line)
         output
       end
 
-      def process_char_in_fence(ch)
-        if @at_line_start && ch == "`"
-          @pending_ticks << ch
-          if @pending_ticks == FENCE_MARKER
-            @in_code_fence = false
-            @at_line_start = false
-            emitted = @pending_ticks.dup
-            @pending_ticks.clear
-            return emitted
-          end
-          return ""
+      def append_prose_char(index, ch)
+        @buffer << ch
+        if ch == "\n"
+          @line_phase = :indent
         end
 
-        out = +""
-        unless @pending_ticks.empty?
-          out << @pending_ticks
-          @pending_ticks.clear
+        if ch.match?(@delimiters) || @buffer.length >= @max_buffer_chars
+          flush_prose_buffer!(index)
+        else
+          ""
         end
-        out << ch
-        @at_line_start = (ch == "\n")
-        out
+      end
+
+      # Inside a code fence, stream everything verbatim and detect CommonMark closing fence:
+      #   [ \t]* <fence_char>{>= fence_len} [ \t]* \r? (\n | EOF)
+      def process_char_in_fence(ch)
+        case @close_phase
+        when :indent
+          if ch == " " || ch == "\t"
+            @close_buf << ch
+            ""
+          elsif ch == @fence_char
+            @close_buf << ch
+            @close_count = 1
+            @close_phase = :fence_chars
+            ""
+          else
+            out = "#{@close_buf}#{ch}"
+            @close_buf.clear
+            @close_phase = (ch == "\n") ? :indent : :body
+            out
+          end
+        when :fence_chars
+          if ch == @fence_char
+            @close_buf << ch
+            @close_count += 1
+            ""
+          elsif @close_count >= @fence_len && (ch == " " || ch == "\t" || ch == "\r")
+            @close_buf << ch
+            @close_phase = :trailing_ws
+            ""
+          elsif @close_count >= @fence_len && ch == "\n"
+            exit_code_fence!("\n")
+          else
+            out = "#{@close_buf}#{ch}"
+            @close_buf.clear
+            @close_count = 0
+            @close_phase = (ch == "\n") ? :indent : :body
+            out
+          end
+        when :trailing_ws
+          if ch == " " || ch == "\t" || ch == "\r"
+            @close_buf << ch
+            ""
+          elsif ch == "\n"
+            exit_code_fence!("\n")
+          else
+            out = "#{@close_buf}#{ch}"
+            @close_buf.clear
+            @close_count = 0
+            @close_phase = :body
+            out
+          end
+        else # :body
+          @close_phase = :indent if ch == "\n"
+          ch
+        end
+      end
+
+      def exit_code_fence!(trailing)
+        emitted = "#{@close_buf}#{trailing}"
+        @close_buf.clear
+        @close_count = 0
+        @in_code_fence = false
+        @fence_char = nil
+        @fence_len = 0
+        @line_phase = :indent
+        emitted
       end
 
       def flush_text_buffer!(index = @active_text_index)
         return "" if index.nil?
 
         output = +""
-        unless @pending_ticks.empty?
-          if @in_code_fence
-            output << emit_text_delta(index, @pending_ticks)
-          else
-            @buffer << @pending_ticks
+
+        if @in_code_fence
+          unless @close_buf.empty?
+            output << emit_text_delta(index, @close_buf)
+            @close_buf.clear
           end
-          @pending_ticks.clear
+          return output
+        end
+
+        # Flush any incomplete opening-fence candidate
+        if !@pending_indent.empty? || !@pending_fence_chars.empty? || !@pending_info.empty?
+          if @pending_fence_chars.length >= 3 && !(@pending_fence_chars[0] == "`" && @pending_info.include?("`"))
+            output << enter_code_fence!(index, "")
+          else
+            @buffer << @pending_indent << @pending_fence_chars << @pending_info
+            clear_pending_fence!
+          end
         end
 
         output << flush_prose_buffer!(index) unless @buffer.empty?
@@ -233,10 +351,8 @@ module Ljack
       end
 
       def transform_segment(segment)
-        # Preserve pure whitespace/newlines without invoking the transformer
         return segment if segment.strip.empty?
 
-        # Split trailing newline(s) so models don't drop formatting line breaks
         if segment =~ /\A(.*?)(\r?\n+)\z/m
           body = Regexp.last_match(1)
           trailing = Regexp.last_match(2)
@@ -273,11 +389,26 @@ module Ljack
         nil
       end
 
+      def clear_pending_fence!
+        @pending_indent.clear
+        @pending_fence_chars.clear
+        @pending_info.clear
+      end
+
       def reset_text_state!
-        @buffer.clear
-        @pending_ticks.clear
+        @buffer = +""
         @in_code_fence = false
-        @at_line_start = true
+        @fence_char = nil
+        @fence_len = 0
+
+        @line_phase = :indent
+        @pending_indent = +""
+        @pending_fence_chars = +""
+        @pending_info = +""
+
+        @close_phase = :indent
+        @close_buf = +""
+        @close_count = 0
         @active_text_index = nil
       end
     end

@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "digest"
 require "fileutils"
 require "net/http"
 require "uri"
@@ -60,9 +61,10 @@ module Ljack
       end
     end
 
-    # Downloads a .tar.gz archive from `url` (following HTTP redirects) and extracts
-    # the ONNX model files cleanly into `dest_dir`.
-    def download_and_extract(url, dest_dir: default_model_dir, io: $stderr)
+    # Downloads a .tar.gz archive from `url` (following HTTP redirects), optionally verifies
+    # its SHA-256 checksum (via explicit `expected_sha256` or automatic `<url>.sha256` sidecar),
+    # and extracts the ONNX model files cleanly into `dest_dir`.
+    def download_and_extract(url, dest_dir: default_model_dir, expected_sha256: nil, verify_sidecar: true, io: $stderr)
       FileUtils.mkdir_p(File.dirname(dest_dir))
       tmp_archive = "#{dest_dir}.download.tar.gz"
       tmp_extract = "#{dest_dir}.extract.tmp"
@@ -70,6 +72,16 @@ module Ljack
       begin
         io.puts("[ljack] Downloading #{url} ...") if io
         download_file(url, tmp_archive, io: io)
+
+        checksum = expected_sha256
+        if (checksum.nil? || checksum.empty?) && verify_sidecar
+          checksum = fetch_sidecar_sha256("#{url}.sha256", io: io)
+        end
+
+        if checksum && !checksum.empty?
+          verify_sha256!(tmp_archive, checksum)
+          io.puts("[ljack] SHA-256 verified: #{checksum.downcase}") if io
+        end
 
         FileUtils.rm_rf(tmp_extract)
         FileUtils.mkdir_p(tmp_extract)
@@ -90,6 +102,33 @@ module Ljack
         FileUtils.rm_f(tmp_archive)
         FileUtils.rm_rf(tmp_extract)
       end
+    end
+
+    def verify_sha256!(path, expected_hex)
+      expected = expected_hex.to_s.strip.split(/\s+/).first.to_s.downcase
+      unless expected.match?(/\A[0-9a-f]{64}\z/)
+        raise Ljack::Error, "Invalid SHA-256 checksum format: #{expected_hex.inspect}"
+      end
+
+      actual = Digest::SHA256.file(path).hexdigest
+      unless actual == expected
+        raise Ljack::Error, "SHA-256 mismatch for #{path}: expected #{expected}, got #{actual}"
+      end
+
+      actual
+    end
+
+    def fetch_sidecar_sha256(sidecar_url, io: nil)
+      tmp = "#{cache_root}.sidecar.#{Process.pid}.tmp"
+      FileUtils.mkdir_p(File.dirname(tmp))
+      download_file(sidecar_url, tmp, io: nil)
+      content = File.read(tmp, encoding: "UTF-8").strip
+      hex = content.split(/\s+/).first
+      hex if hex && hex.match?(/\A[0-9a-fA-F]{64}\z/)
+    rescue StandardError
+      nil
+    ensure
+      FileUtils.rm_f(tmp) if tmp
     end
 
     def download_file(url, dest_path, io: $stderr, redirects_left: MAX_REDIRECTS)

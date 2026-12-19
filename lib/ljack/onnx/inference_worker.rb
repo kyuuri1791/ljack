@@ -6,9 +6,9 @@ module Ljack
   module Onnx
     # Dedicated Main-Ractor background Thread worker for OnnxRuntime + Tokenizers.
     #
-    # Because `onnxruntime` (FFI) and `tokenizers` (Rust/Magnus) are main-Ractor-only
-    # in Ruby 4.0, running them on a dedicated Thread bridged via `IO.pipe` keeps
-    # `Async`'s event loop completely responsive during autoregressive ONNX decoding.
+    # Uses `Thread::Queue` (Fiber-scheduler aware in Ruby 4.0) for zero-FD non-blocking
+    # handoff to `Async` Fibers, paired with `GvlReleasePatch` (`blocking: true` on
+    # `OrtApi::Run`) so the `Async` event loop stays responsive during ONNX inference.
     class InferenceWorker
       attr_reader :seq2seq
 
@@ -31,17 +31,14 @@ module Ljack
       def generate(text, max_new_tokens: 128, repetition_penalty: 1.0)
         raise "InferenceWorker is closed" if @closed
 
-        reader, writer = IO.pipe
-        box = { result: nil, error: nil }
-        @queue << [text, max_new_tokens, repetition_penalty, box, writer]
+        reply_queue = Thread::Queue.new
+        @queue << [text, max_new_tokens, repetition_penalty, reply_queue]
 
-        # Yields cleanly to Async Fiber scheduler when running inside Async
-        reader.read(1)
-        reader.close
+        # Thread::Queue#pop cooperates natively with Async's Fiber scheduler (no IO.pipe FDs!)
+        status, value = reply_queue.pop
+        raise value if status == :error
 
-        raise box[:error] if box[:error]
-
-        box[:result]
+        value
       end
 
       def shutdown
@@ -59,22 +56,16 @@ module Ljack
           item = @queue.pop
           break if item == :shutdown
 
-          text, max_new_tokens, repetition_penalty, box, writer = item
+          text, max_new_tokens, repetition_penalty, reply_queue = item
           begin
-            box[:result] = @seq2seq.generate(
+            result = @seq2seq.generate(
               text,
               max_new_tokens: max_new_tokens,
               repetition_penalty: repetition_penalty
             )
+            reply_queue << [:ok, result]
           rescue => e
-            box[:error] = e
-          ensure
-            begin
-              writer.write("1")
-              writer.close
-            rescue IOError
-              nil
-            end
+            reply_queue << [:error, e]
           end
         end
       end

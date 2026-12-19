@@ -42,11 +42,11 @@ CURATED_REWRITE_PAIRS = [
     ),
     (
         "この問題に対処するためには、まずログファイルを確認する必要があります。",
-        "この問題を解決するには、まずログファイルを確認する必要があります。",
+        "この問題に対処するには、まずログファイルを確認する必要があります。",
     ),
     (
         "このエラーは、ネットワーク接続の不安定さによって引き起こされる可能性があります。",
-        "このエラーは、ネットワーク接続が不安定なせいで起きることがあります。",
+        "このエラーは、ネットワーク接続が不安定なせいで起きる可能性があります。",
     ),
     (
         "セキュリティの観点において、APIキーを環境変数として管理することが推奨されます。",
@@ -343,8 +343,8 @@ def generate_compositional_pairs(rng: random.Random, num_rewrites: int, num_iden
             src = f"{tech}を導入することにより、{domain}を{mod_src}管理することが可能になります。"
             dst = f"{tech}を導入すると、{domain}を{mod_dst}管理できるようになります。"
         elif pattern == 7:
-            src = f"{obj}が不足しているため、{act_noun}に失敗することが可能です。" if False else f"{obj}の設定が誤っているため、エラーが発生する可能性があります。"
-            dst = f"{obj}の設定が誤っているので、エラーが起きることがあります。"
+            src = f"{obj}の設定が誤っているため、エラーが発生する可能性があります。"
+            dst = f"{obj}の設定が誤っているので、エラーが発生する可能性があります。"
         elif pattern == 8:
             src = f"{filler}{tech}は、{domain}を管理するための機能を提供しています。"
             dst = f"{tech}には、{domain}を管理する機能があります。"
@@ -353,7 +353,7 @@ def generate_compositional_pairs(rng: random.Random, num_rewrites: int, num_iden
             dst = f"{tech}は{obj}の自動処理に対応しています。"
         elif pattern == 10:
             src = f"この問題は、{obj}の不整合によって引き起こされる可能性があります。"
-            dst = f"この問題は{obj}の不整合が原因で起きることがあります。"
+            dst = f"この問題は{obj}の不整合が原因で起きる可能性があります。"
         elif pattern == 11:
             src = f"{filler}{tech}において重要なのは、{obj}を適切に{act_verb}することです。"
             dst = f"{tech}では、{obj}を適切に{act_verb}するのが大切です。"
