@@ -4,7 +4,6 @@ module Ljack
   module Text
     # Masks inline code (`...`), URLs, and Markdown links before text rewriting
     # so neither rules nor ONNX Seq2Seq models corrupt code or URLs.
-    # Pure Ruby & Ractor-safe (all constants frozen/shareable).
     module Masker
       INLINE_CODE_RE = /`+[^`]+`+/.freeze
       URL_RE = %r{https?://[^\s\)\]>」』】]+}.freeze

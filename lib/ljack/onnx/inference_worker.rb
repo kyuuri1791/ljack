@@ -4,9 +4,9 @@ require_relative "seq2seq"
 
 module Ljack
   module Onnx
-    # Dedicated Main-Ractor background Thread worker for OnnxRuntime + Tokenizers.
+    # Dedicated background Thread worker for OnnxRuntime + Tokenizers.
     #
-    # Uses `Thread::Queue` (Fiber-scheduler aware in Ruby 4.0) for zero-FD non-blocking
+    # Uses `Thread::Queue` (Fiber-scheduler aware in Ruby 3.2+) for zero-FD non-blocking
     # handoff to `Async` Fibers, paired with `GvlReleasePatch` (`blocking: true` on
     # `OrtApi::Run`) so the `Async` event loop stays responsive during ONNX inference.
     class InferenceWorker

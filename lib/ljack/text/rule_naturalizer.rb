@@ -2,7 +2,7 @@
 
 module Ljack
   module Text
-    # Pure Ruby, Ractor-shareable rule-based Japanese naturalizer.
+    # Pure Ruby rule-based Japanese naturalizer.
     # Removes common LLM English-to-Japanese translationese ("Claude-isms").
     module RuleNaturalizer
       RULES = [
@@ -38,8 +38,6 @@ module Ljack
         # Redundant punctuation spacing after Japanese punctuation
         [/([。、！？])[ \t]+/, '\1']
       ].freeze
-
-      Ractor.make_shareable(RULES) if defined?(Ractor) && Ractor.respond_to?(:make_shareable)
 
       module_function
 

@@ -8,7 +8,6 @@ module Ljack
     attr_accessor :listen_url,
                   :upstream_url,
                   :model_dir,
-                  :ractor_workers,
                   :enable_rules,
                   :enable_onnx,
                   :max_new_tokens,
@@ -22,7 +21,6 @@ module Ljack
       listen_url: DEFAULT_LISTEN_URL,
       upstream_url: DEFAULT_UPSTREAM_URL,
       model_dir: nil,
-      ractor_workers: 2,
       enable_rules: true,
       enable_onnx: false,
       max_new_tokens: 128,
@@ -35,7 +33,6 @@ module Ljack
       @listen_url = listen_url
       @upstream_url = upstream_url
       @model_dir = model_dir
-      @ractor_workers = ractor_workers
       @enable_rules = enable_rules
       @enable_onnx = enable_onnx || !model_dir.nil?
       @max_new_tokens = max_new_tokens

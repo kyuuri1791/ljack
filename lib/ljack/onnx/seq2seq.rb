@@ -111,9 +111,6 @@ module Ljack
         end
 
         detect_tensor_names!
-        # Reap temporary InferenceSession#load_inputs/outputs Pointer finalizers on the
-        # main Ractor so non-main Ractor GC cycles never invoke OnnxRuntime::FFI.api.
-        GC.start
       end
 
       def inspect_model

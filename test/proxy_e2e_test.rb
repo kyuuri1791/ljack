@@ -12,7 +12,7 @@ class ProxyE2eTest < Minitest::Test
     "event: #{name}\ndata: #{JSON.generate(payload)}\n\n"
   end
 
-  def test_end_to_end_sse_proxy_with_ractor_and_real_onnx_model
+  def test_end_to_end_sse_proxy_with_real_onnx_model
     Dir.mktmpdir do |model_dir|
       Ljack::Onnx::DemoModelBuilder.build(model_dir)
 
@@ -24,7 +24,6 @@ class ProxyE2eTest < Minitest::Test
         listen_url: proxy_url,
         upstream_url: upstream_url,
         model_dir: model_dir,
-        ractor_workers: 2,
         enable_rules: false,
         enable_onnx: true,
         max_new_tokens: 64,

@@ -51,10 +51,9 @@ module Ljack
       server = Ljack::Proxy::Server.new(config: config, pipeline: pipeline)
 
       $stderr.puts <<~BANNER
-        [ljack] Starting async + Ractor SSE reverse proxy
+        [ljack] Starting async SSE reverse proxy (Ruby #{RUBY_VERSION})
           listen:   #{config.listen_url}
           upstream: #{config.upstream_url}
-          workers:  #{config.ractor_workers.to_i > 0 ? "#{config.ractor_workers} Ractors (Ruby #{RUBY_VERSION} Ractor::Port)" : "0 (direct main-thread mode)"}
           rules:    #{config.enable_rules ? "enabled" : "disabled"}
           onnx:     #{config.enable_onnx ? "#{config.model_dir} (#{pipeline.onnx_worker.seq2seq.mode})" : "disabled"}
 
@@ -168,7 +167,6 @@ module Ljack
           opts[:enable_onnx] = true
         end
         o.on("--no-onnx", "Disable ONNX Seq2Seq even if a cached model exists (rules-only mode)") { disable_onnx = true }
-        o.on("--workers N", Integer, "Number of Ractor workers (default: 2; 0 = direct main thread)") { |v| opts[:ractor_workers] = v }
         o.on("--no-rules", "Disable rule-based Japanese naturalizer") { opts[:enable_rules] = false }
         o.on("--max-new-tokens N", Integer, "Max new tokens for ONNX Seq2Seq decoding (default: 128)") { |v| opts[:max_new_tokens] = v }
         o.on("--repetition-penalty F", Float, "Repetition penalty for ONNX decoding (default: 1.0)") { |v| opts[:repetition_penalty] = v }
@@ -201,7 +199,7 @@ module Ljack
 
     def help_text
       <<~HELP
-        ljack #{Ljack::VERSION} - Async + Ractor SSE reverse proxy with Pure Ruby ONNX Seq2Seq loop
+        ljack #{Ljack::VERSION} - Async SSE reverse proxy with Pure Ruby ONNX Seq2Seq loop
 
         Commands:
           ljack serve [options]          Start local SSE reverse proxy (use with ANTHROPIC_BASE_URL)

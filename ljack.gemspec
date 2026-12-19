@@ -7,10 +7,10 @@ Gem::Specification.new do |spec|
   spec.version = Ljack::VERSION
   spec.authors = ["kyuuri1791"]
   spec.homepage = "https://github.com/kyuuri1791/ljack"
-  spec.summary = "Local async + Ractor SSE reverse proxy with Pure Ruby ONNX Seq2Seq inference loop"
-  spec.description = "Intercepts Anthropic SSE streams via ANTHROPIC_BASE_URL and rewrites Japanese text chunks using a Ractor worker pool and a Pure Ruby ONNX Seq2Seq inference loop."
+  spec.summary = "Local async SSE reverse proxy with Pure Ruby ONNX Seq2Seq inference loop"
+  spec.description = "Intercepts Anthropic SSE streams via ANTHROPIC_BASE_URL and rewrites Japanese text chunks using Async HTTP streaming, GVL-releasing ONNX Runtime inference, and a Pure Ruby Seq2Seq decoding loop."
   spec.license = "MIT"
-  spec.required_ruby_version = ">= 4.0.0"
+  spec.required_ruby_version = ">= 3.2.0"
 
   spec.files = Dir.glob("{lib,exe,scripts}/**/*") + %w[README.md LICENSE.txt]
   spec.bindir = "exe"

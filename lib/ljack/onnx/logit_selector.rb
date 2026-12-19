@@ -2,7 +2,7 @@
 
 module Ljack
   module Onnx
-    # Pure Ruby, Ractor-safe next-token selector (Greedy decoding + repetition penalty).
+    # Pure Ruby next-token selector (Greedy decoding + repetition penalty).
     module LogitSelector
       module_function
 
