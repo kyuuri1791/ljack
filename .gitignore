@@ -1,0 +1,8 @@
+/.bundle/
+/.venv/
+/data/
+/dist/
+/pkg/
+/tmp/
+*.gem
+models/
