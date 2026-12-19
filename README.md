@@ -35,7 +35,7 @@ GitHub Releases に `dist/ljack-t5-small-onnx.tar.gz`（および任意で `dist
 
 ```bash
 # 1. gem をインストール（clone して install する場合）
-git clone https://github.com/<owner>/ljack.git
+git clone https://github.com/kyuuri1791/ljack.git
 cd ljack
 bundle install
 bundle exec rake install
@@ -44,7 +44,7 @@ bundle exec rake install
 # gem install ./ljack-0.1.0.gem
 
 # 2. 学習済み ONNX モデルを ~/.cache/ljack/models/ljack-t5-small-onnx へ自動取得
-ljack download-model --github <owner>/ljack
+ljack download-model --github kyuuri1791/ljack
 
 # 3. プロキシ起動（キャッシュ済みモデルを自動検出するため --model 指定不要）
 ljack serve --log-rewrites

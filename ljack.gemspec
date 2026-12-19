@@ -5,7 +5,8 @@ require_relative "lib/ljack/version"
 Gem::Specification.new do |spec|
   spec.name = "ljack"
   spec.version = Ljack::VERSION
-  spec.authors = ["kyuuril"]
+  spec.authors = ["kyuuri1791"]
+  spec.homepage = "https://github.com/kyuuri1791/ljack"
   spec.summary = "Local async + Ractor SSE reverse proxy with Pure Ruby ONNX Seq2Seq inference loop"
   spec.description = "Intercepts Anthropic SSE streams via ANTHROPIC_BASE_URL and rewrites Japanese text chunks using a Ractor worker pool and a Pure Ruby ONNX Seq2Seq inference loop."
   spec.license = "MIT"
