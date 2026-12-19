@@ -117,7 +117,6 @@ module Ljack
         info = {
           model_dir: @model_dir,
           mode: @mode,
-          tokenizer_backend: @tokenizer.backend_type,
           special_tokens: {
             pad_token_id: @tokenizer.pad_token_id,
             eos_token_id: @tokenizer.eos_token_id,

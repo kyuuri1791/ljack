@@ -7,7 +7,6 @@ require_relative "config"
 require_relative "model_store"
 require_relative "pipeline"
 require_relative "proxy/server"
-require_relative "onnx/demo_model_builder"
 
 module Ljack
   class CLI
@@ -29,8 +28,6 @@ module Ljack
         run_transform(@argv)
       when "download-model"
         run_download_model(@argv)
-      when "demo-model"
-        run_demo_model(@argv)
       when "inspect-model"
         run_inspect_model(@argv)
       when "-v", "--version", "version"
@@ -136,16 +133,6 @@ module Ljack
       puts "(auto-detected model: #{installed})"
     end
 
-    def run_demo_model(args)
-      dir = args.first || File.expand_path("tmp/demo_onnx_model", Dir.pwd)
-      Ljack::Onnx::DemoModelBuilder.build(dir)
-      puts "Generated demo ONNX Seq2Seq model in: #{dir}"
-      puts "Try:"
-      puts "  ljack inspect-model #{dir}"
-      puts "  ljack transform --model #{dir} '重要な点として、この機能を使用することができます。'"
-      puts "  ljack serve --model #{dir} --log-rewrites"
-    end
-
     def run_inspect_model(args)
       dir = args.first || Ljack::ModelStore.resolve_default_model_dir
       unless dir && Dir.exist?(dir)
@@ -188,7 +175,6 @@ module Ljack
       $stderr.puts <<~MSG
         [ljack] No valid ONNX model found#{config.model_dir ? " at #{config.model_dir}" : ""}.
           Download prebuilt model: ljack download-model --github kyuuri1791/ljack
-          Or generate demo model:  ljack demo-model ./tmp/demo_onnx_model
           Or specify a directory:  ljack serve --model /path/to/onnx_dir
       MSG
       exit 1
@@ -202,7 +188,6 @@ module Ljack
           ljack serve [options]          Start local SSE reverse proxy (use with ANTHROPIC_BASE_URL)
           ljack transform [options] TEXT Transform a single text string (or stdin)
           ljack download-model [options] Download & cache a prebuilt ONNX model .tar.gz (GitHub Releases / URL)
-          ljack demo-model [DIR]         Generate a tiny self-contained ONNX Seq2Seq demo model
           ljack inspect-model [DIR]      Inspect ONNX encoder/decoder tensor names and KV-cache mode
           ljack version                  Print version
       HELP

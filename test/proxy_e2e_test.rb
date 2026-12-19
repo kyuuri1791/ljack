@@ -14,7 +14,7 @@ class ProxyE2eTest < Minitest::Test
 
   def test_end_to_end_sse_proxy_with_real_onnx_model
     Dir.mktmpdir do |model_dir|
-      Ljack::Onnx::DemoModelBuilder.build(model_dir)
+      TinyOnnxFixture.build(model_dir)
 
       upstream_url = "http://127.0.0.1:18981"
       proxy_url = "http://127.0.0.1:18982"
@@ -23,7 +23,7 @@ class ProxyE2eTest < Minitest::Test
         listen_url: proxy_url,
         upstream_url: upstream_url,
         model_dir: model_dir,
-        max_new_tokens: 64,
+        max_new_tokens: 128,
         repetition_penalty: 1.0
       )
 

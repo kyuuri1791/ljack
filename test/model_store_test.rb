@@ -40,7 +40,7 @@ class ModelStoreTest < Minitest::Test
   def test_download_and_extract_follows_redirect_and_installs_valid_model
     Dir.mktmpdir do |tmp|
       src_model = File.join(tmp, "src_model")
-      Ljack::Onnx::DemoModelBuilder.build(src_model)
+      TinyOnnxFixture.build(src_model)
 
       tarball_path = File.join(tmp, "model.tar.gz")
       create_tar_gz_from_dir(src_model, tarball_path)
@@ -99,7 +99,7 @@ class ModelStoreTest < Minitest::Test
 
       # Verify installed ONNX model actually runs
       model = Ljack::Onnx::Seq2Seq.new(dest_dir)
-      assert_equal "この機能を使えます。", model.generate("重要な点として、この機能を使用することができます。", max_new_tokens: 32)
+      assert_equal "この機能を使えます。", model.generate("重要な点として、この機能を使用することができます。", max_new_tokens: 128)
     end
   end
 

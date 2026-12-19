@@ -37,8 +37,8 @@ bundle install
 bundle exec rake install
 
 # （または Releases の .gem を使う場合）
-# curl -LO https://github.com/kyuuri1791/ljack/releases/latest/download/ljack-0.4.1.gem
-# gem install ./ljack-0.4.1.gem
+# curl -LO https://github.com/kyuuri1791/ljack/releases/latest/download/ljack-0.5.0.gem
+# gem install ./ljack-0.5.0.gem
 
 # 2. 学習済み ONNX モデルを SHA-256 検証付きで ~/.cache/ljack/models/ljack-t5-small-onnx へ自動取得
 ljack download-model --github kyuuri1791/ljack
@@ -53,26 +53,11 @@ ljack serve --log-rewrites
 ANTHROPIC_BASE_URL=http://127.0.0.1:8787 claude
 ```
 
-## すぐ試す（検証用 ONNX デモモデル）
-
-外部モデルをダウンロードしなくても、Pure Ruby で標準 opset 13 の小さな Encoder / Decoder ONNX モデルを生成して `OnnxRuntime` + Pure Ruby 推論ループ全体を試せます。
+## テスト・動作確認
 
 ```bash
 cd ~/ljack
-
-# 1. テスト実行（SSE リライタ、Pipeline ガード、ONNX Seq2Seq、ModelStore、モック E2E）
 bundle exec rake test
-
-# 2. 検証用の超軽量 ONNX Encoder/Decoder モデルを生成
-bundle exec exe/ljack demo-model ./tmp/demo_onnx_model
-
-# 3. ONNX モデルの入出力テンソル名・KVキャッシュ形式を確認
-bundle exec exe/ljack inspect-model ./tmp/demo_onnx_model
-
-# 4. Pure Ruby ONNX Seq2Seq ループで変換を試す
-bundle exec exe/ljack transform \
-  --model ./tmp/demo_onnx_model \
-  "重要な点として、この機能を使用することができます。"
 ```
 
 ## 実モデル（専用ファインチューニング & Hugging Face T5）
@@ -122,7 +107,6 @@ bundle exec exe/ljack inspect-model ./models/t5-ja-onnx
 - `lib/ljack/pipeline.rb` — マスキング・ONNX Seq2Seq 推論・出力整合性ガードのパイプライン
 - `lib/ljack/onnx/seq2seq.rb` — Pure Ruby ONNX Seq2Seq 推論ループ（`OrtApi::Run` GVL 解放・`OrtValue` KV-cache 再利用）
 - `lib/ljack/onnx/inference_worker.rb` — `Thread::Queue` によるノンブロッキング推論ワーカー
-- `lib/ljack/onnx/demo_model_builder.rb` — Pure Ruby ONNX Protobuf 生成器（検証用デモモデル）
 - `lib/ljack/model_store.rb` — GitHub Releases / URL からの SHA-256 検証付きモデル自動取得・キャッシュ管理
 - `lib/ljack/text/masker.rb` — インラインコード/URL マスキング＆安全な復元
 - `scripts/build_dataset.py`, `scripts/train_naturalizer.py`, `scripts/export_t5_onnx.py` — 学習・ONNX 化スクリプト

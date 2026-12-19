@@ -48,8 +48,7 @@ module Ljack
       has_encoder = %w[encoder_model_quantized.onnx encoder_model.onnx encoder.onnx].any? do |f|
         File.exist?(File.join(dir, f))
       end
-      has_tokenizer = File.exist?(File.join(dir, "tokenizer.json")) ||
-                      File.exist?(File.join(dir, "simple_vocab.json"))
+      has_tokenizer = File.exist?(File.join(dir, "tokenizer.json"))
       has_encoder && has_tokenizer
     end
 
