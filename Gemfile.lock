@@ -1,7 +1,7 @@
 PATH
   remote: .
   specs:
-    ljack (0.2.0)
+    ljack (0.3.0)
       async (>= 2.0)
       async-http (>= 0.80)
       onnxruntime (>= 0.9)
@@ -113,7 +113,7 @@ CHECKSUMS
   io-event (1.22.3) sha256=1b12f144898bd36b689ee1e0898750fc04adf039188c7e24a05f21fa63cc6adb
   io-stream (0.14.0) sha256=07d9b13ea2066ccbbc761fff8d69ad5a31e47561d31e02cc271f3ed9c1a8f1cd
   json (3.3.1) sha256=004ae4a1c1b110632839e176f9307b9fba95852ec92b27fbfe897e09db94ba04
-  ljack (0.2.0)
+  ljack (0.3.0)
   minitest (6.1.0) sha256=ff373595aa8888631e8a5463986a76b3845346ae6d7fa46e139c1633d418076e
   onnxruntime (0.11.9-aarch64-linux) sha256=c43e356b90f86d821a2c009dcc8284cfc908004b5ce0fdc7b8df183f1a0aada1
   onnxruntime (0.11.9-arm64-darwin) sha256=9b5f4dbce84b818ab1c29756e1c2b6d1b03f472b46d917f1f565fb6fc60c7dd3

@@ -8,8 +8,6 @@ module Ljack
     attr_accessor :listen_url,
                   :upstream_url,
                   :model_dir,
-                  :enable_rules,
-                  :enable_onnx,
                   :max_new_tokens,
                   :repetition_penalty,
                   :sentence_delimiters,
@@ -21,8 +19,6 @@ module Ljack
       listen_url: DEFAULT_LISTEN_URL,
       upstream_url: DEFAULT_UPSTREAM_URL,
       model_dir: nil,
-      enable_rules: true,
-      enable_onnx: false,
       max_new_tokens: 128,
       repetition_penalty: 1.0,
       sentence_delimiters: /[。！？\n]/,
@@ -33,8 +29,6 @@ module Ljack
       @listen_url = listen_url
       @upstream_url = upstream_url
       @model_dir = model_dir
-      @enable_rules = enable_rules
-      @enable_onnx = enable_onnx || !model_dir.nil?
       @max_new_tokens = max_new_tokens
       @repetition_penalty = repetition_penalty
       @sentence_delimiters = sentence_delimiters

@@ -18,10 +18,12 @@ class SseStreamRewriterTest < Minitest::Test
     end
   end
 
+  def stub_transformer
+    ->(s) { s.sub(/\A重要な点として、/, "").gsub("を使用することができます", "を使えます").gsub("することができます", "できます") }
+  end
+
   def test_buffers_split_chunks_until_sentence_delimiter_and_rewrites
-    rewriter = Ljack::Sse::StreamRewriter.new(
-      transformer: ->(s) { Ljack::Text::RuleNaturalizer.call(s) }
-    )
+    rewriter = Ljack::Sse::StreamRewriter.new(transformer: stub_transformer)
 
     chunks = [
       sse("content_block_start", { "type" => "content_block_start", "index" => 0, "content_block" => { "type" => "text", "text" => "" } }),
@@ -47,9 +49,7 @@ class SseStreamRewriterTest < Minitest::Test
   end
 
   def test_bypasses_fenced_code_blocks_and_tool_use
-    rewriter = Ljack::Sse::StreamRewriter.new(
-      transformer: ->(s) { Ljack::Text::RuleNaturalizer.call(s) }
-    )
+    rewriter = Ljack::Sse::StreamRewriter.new(transformer: stub_transformer)
 
     raw_stream = +""
     raw_stream << sse("content_block_start", { "type" => "content_block_start", "index" => 0, "content_block" => { "type" => "text", "text" => "" } })
@@ -82,9 +82,7 @@ class SseStreamRewriterTest < Minitest::Test
   end
 
   def test_bypasses_indented_tilde_and_four_backtick_code_fences
-    rewriter = Ljack::Sse::StreamRewriter.new(
-      transformer: ->(s) { Ljack::Text::RuleNaturalizer.call(s) }
-    )
+    rewriter = Ljack::Sse::StreamRewriter.new(transformer: stub_transformer)
 
     markdown = <<~MD
       - リスト内でも使用することができます。
@@ -120,9 +118,7 @@ class SseStreamRewriterTest < Minitest::Test
   end
 
   def test_inline_triple_backticks_do_not_start_code_fence
-    rewriter = Ljack::Sse::StreamRewriter.new(
-      transformer: ->(s) { Ljack::Text::RuleNaturalizer.call(s) }
-    )
+    rewriter = Ljack::Sse::StreamRewriter.new(transformer: stub_transformer)
 
     markdown = "```inline``` を使用することができます。\n次の行も確認することができます。\n"
     raw_stream = +""

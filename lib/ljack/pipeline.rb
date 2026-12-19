@@ -1,13 +1,13 @@
 # frozen_string_literal: true
 
 require_relative "text/masker"
-require_relative "text/rule_naturalizer"
 
 module Ljack
-  # End-to-end text transformation pipeline combining:
-  #   1. Markdown structural prefix preservation + inline code / URL masking + rule naturalization
-  #   2. Optional Pure Ruby ONNX Seq2Seq autoregressive decoding (via GVL-releasing InferenceWorker)
-  #   3. Output integrity guards (placeholders, ASCII tech terms, numbers, negation polarity) + restore
+  # End-to-end text transformation pipeline:
+  #   1. Preserve Markdown structural prefixes (headings, bullets, blockquotes) and mask inline code / URLs
+  #   2. Rewrite prose exclusively via the ONNX Seq2Seq model (GVL-releasing InferenceWorker)
+  #   3. Verify output integrity guards (placeholders, ASCII tech terms, numbers, negation polarity)
+  #      and restore masked spans verbatim (falling back to original prose if any guard fails)
   class Pipeline
     MARKDOWN_PREFIX_RE = /\A([ \t]*(?:\#{1,6}[ \t]+|[-*+][ \t]+|\d+\.[ \t]+|>[ \t]+))/
     HEADING_PREFIX_RE = /\A[ \t]*\#{1,6}[ \t]+/
@@ -17,11 +17,12 @@ module Ljack
 
     attr_reader :config, :onnx_worker
 
-    def initialize(config)
+    def initialize(config, rewriter: nil)
       @config = config
+      @rewriter = rewriter
       @onnx_worker = nil
 
-      if config.enable_onnx && config.model_dir
+      if @rewriter.nil? && config.model_dir
         require_relative "onnx/inference_worker"
         @onnx_worker = Onnx::InferenceWorker.new(
           config.model_dir,
@@ -42,28 +43,17 @@ module Ljack
         return text if body.strip.empty?
       end
 
-      is_heading = md_prefix.match?(HEADING_PREFIX_RE)
+      return text if md_prefix.match?(HEADING_PREFIX_RE)
 
-      # Stage 1: Mask inline code / URLs and optionally apply rule naturalizer
+      # Stage 1: Mask inline code / URLs
       masked, placeholders = Text::Masker.mask(body)
-      masked = Text::RuleNaturalizer.call(masked) if @config.enable_rules
 
-      # Stage 2 (optional ONNX Seq2Seq Pure Ruby loop): Rewrite masked prose (skip headings)
-      rewritten =
-        if @onnx_worker && !is_heading
-          candidate = @onnx_worker.generate(
-            masked,
-            max_new_tokens: @config.max_new_tokens,
-            repetition_penalty: @config.repetition_penalty
-          )
-          valid_onnx_output?(candidate, masked, placeholders) ? candidate : masked
-        else
-          masked
-        end
+      # Stage 2: Rewrite masked prose with the ONNX Seq2Seq model (or injected rewriter)
+      candidate = generate_candidate(masked)
+      rewritten = valid_onnx_output?(candidate, masked, placeholders) ? candidate : masked
 
-      # Stage 3: Optional post-ONNX rule polish + restore inline code / URLs
-      polished = (@config.enable_rules && !@onnx_worker.nil? && !is_heading) ? Text::RuleNaturalizer.call(rewritten) : rewritten
-      restored_body = Text::Masker.unmask(polished, placeholders)
+      # Stage 3: Restore inline code / URLs and Markdown prefix
+      restored_body = Text::Masker.unmask(rewritten, placeholders)
       final_text = "#{md_prefix}#{restored_body}"
 
       if @config.log_rewrites && final_text != text
@@ -78,6 +68,20 @@ module Ljack
     end
 
     private
+
+    def generate_candidate(masked)
+      if @rewriter
+        @rewriter.call(masked)
+      elsif @onnx_worker
+        @onnx_worker.generate(
+          masked,
+          max_new_tokens: @config.max_new_tokens,
+          repetition_penalty: @config.repetition_penalty
+        )
+      else
+        masked
+      end
+    end
 
     # Guards against Seq2Seq models corrupting/dropping placeholders, ASCII tech terms,
     # numbers, negation polarity, or producing severely truncated / runaway outputs.

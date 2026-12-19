@@ -4,7 +4,6 @@ require_relative "ljack/version"
 require_relative "ljack/config"
 require_relative "ljack/model_store"
 require_relative "ljack/text/masker"
-require_relative "ljack/text/rule_naturalizer"
 require_relative "ljack/sse/parser"
 require_relative "ljack/sse/stream_rewriter"
 require_relative "ljack/onnx/logit_selector"
@@ -17,7 +16,7 @@ module Ljack
   class Error < StandardError; end
 
   module Onnx
-    # Lazy-load ONNX Runtime & Tokenizers so `--no-onnx` mode starts cleanly without loading native libs.
+    # Lazy-load ONNX Runtime & Tokenizers so lightweight commands (help/version/download-model) start fast.
     autoload :Tokenizer, File.expand_path("ljack/onnx/tokenizer", __dir__)
     autoload :Seq2Seq, File.expand_path("ljack/onnx/seq2seq", __dir__)
     autoload :InferenceWorker, File.expand_path("ljack/onnx/inference_worker", __dir__)

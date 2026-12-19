@@ -47,6 +47,8 @@ module Ljack
 
     def run_serve(args)
       config = parse_common_options(args, banner: "Usage: ljack serve [options]")
+      require_model!(config)
+
       pipeline = Ljack::Pipeline.new(config)
       server = Ljack::Proxy::Server.new(config: config, pipeline: pipeline)
 
@@ -54,8 +56,8 @@ module Ljack
         [ljack] Starting async SSE reverse proxy (Ruby #{RUBY_VERSION})
           listen:   #{config.listen_url}
           upstream: #{config.upstream_url}
-          rules:    #{config.enable_rules ? "enabled" : "disabled"}
-          onnx:     #{config.enable_onnx ? "#{config.model_dir} (#{pipeline.onnx_worker.seq2seq.mode})" : "disabled"}
+          model:    #{config.model_dir} (#{pipeline.onnx_worker.seq2seq.mode})
+          threads:  #{config.onnx_intra_op_threads}
 
         Run Claude Code through ljack:
           ANTHROPIC_BASE_URL=#{config.listen_url} claude
@@ -76,6 +78,7 @@ module Ljack
 
     def run_transform(args)
       config = parse_common_options(args, banner: "Usage: ljack transform [options] [TEXT]")
+      require_model!(config)
       text = args.empty? ? $stdin.read : args.join(" ")
 
       pipeline = Ljack::Pipeline.new(config)
@@ -139,7 +142,7 @@ module Ljack
       puts "Generated demo ONNX Seq2Seq model in: #{dir}"
       puts "Try:"
       puts "  ljack inspect-model #{dir}"
-      puts "  ljack transform --model #{dir} --no-rules '重要な点として、この機能を使用することができます。'"
+      puts "  ljack transform --model #{dir} '重要な点として、この機能を使用することができます。'"
       puts "  ljack serve --model #{dir} --log-rewrites"
     end
 
@@ -156,18 +159,12 @@ module Ljack
 
     def parse_common_options(args, banner:)
       opts = {}
-      disable_onnx = false
 
       parser = OptionParser.new do |o|
         o.banner = banner
         o.on("--listen URL", "Proxy listen URL (default: #{Config::DEFAULT_LISTEN_URL})") { |v| opts[:listen_url] = v }
         o.on("--upstream URL", "Upstream API URL (default: #{Config::DEFAULT_UPSTREAM_URL})") { |v| opts[:upstream_url] = v }
-        o.on("--model DIR", "ONNX Seq2Seq model directory (auto-detected if cached)") do |v|
-          opts[:model_dir] = v
-          opts[:enable_onnx] = true
-        end
-        o.on("--no-onnx", "Disable ONNX Seq2Seq even if a cached model exists (rules-only mode)") { disable_onnx = true }
-        o.on("--no-rules", "Disable rule-based Japanese naturalizer") { opts[:enable_rules] = false }
+        o.on("--model DIR", "ONNX Seq2Seq model directory (auto-detected if cached)") { |v| opts[:model_dir] = v }
         o.on("--max-new-tokens N", Integer, "Max new tokens for ONNX Seq2Seq decoding (default: 128)") { |v| opts[:max_new_tokens] = v }
         o.on("--repetition-penalty F", Float, "Repetition penalty for ONNX decoding (default: 1.0)") { |v| opts[:repetition_penalty] = v }
         o.on("--onnx-threads N", Integer, "ONNX Runtime intra-op CPU threads (default: auto up to 4)") { |v| opts[:onnx_intra_op_threads] = v }
@@ -179,22 +176,22 @@ module Ljack
       end
       parser.parse!(args)
 
-      if disable_onnx
-        opts[:model_dir] = nil
-        opts[:enable_onnx] = false
-      elsif !opts[:model_dir]
-        detected = Ljack::ModelStore.resolve_default_model_dir
-        if detected
-          opts[:model_dir] = detected
-          opts[:enable_onnx] = true
-        end
-      end
-
-      if opts[:enable_onnx] && !opts[:onnx_intra_op_threads]
-        opts[:onnx_intra_op_threads] = [[Etc.nprocessors / 2, 1].max, 4].min
-      end
+      opts[:model_dir] ||= Ljack::ModelStore.resolve_default_model_dir
+      opts[:onnx_intra_op_threads] ||= [[Etc.nprocessors / 2, 1].max, 4].min
 
       Config.new(**opts)
+    end
+
+    def require_model!(config)
+      return if config.model_dir && Ljack::ModelStore.valid_model_dir?(config.model_dir)
+
+      $stderr.puts <<~MSG
+        [ljack] No valid ONNX model found#{config.model_dir ? " at #{config.model_dir}" : ""}.
+          Download prebuilt model: ljack download-model --github kyuuri1791/ljack
+          Or generate demo model:  ljack demo-model ./tmp/demo_onnx_model
+          Or specify a directory:  ljack serve --model /path/to/onnx_dir
+      MSG
+      exit 1
     end
 
     def help_text

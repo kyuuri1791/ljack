@@ -19,13 +19,10 @@ class ProxyE2eTest < Minitest::Test
       upstream_url = "http://127.0.0.1:18981"
       proxy_url = "http://127.0.0.1:18982"
 
-      # Disable rule naturalizer so we prove the ONNX Seq2Seq loop itself rewrites the stream!
       config = Ljack::Config.new(
         listen_url: proxy_url,
         upstream_url: upstream_url,
         model_dir: model_dir,
-        enable_rules: false,
-        enable_onnx: true,
         max_new_tokens: 64,
         repetition_penalty: 1.0
       )
