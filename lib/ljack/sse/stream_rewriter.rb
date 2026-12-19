@@ -157,6 +157,13 @@ module Ljack
             @pending_fence_chars << ch
             @line_phase = :fence_chars
             return output
+          elsif ch == "|"
+            # Markdown table row: bypass transformer until end of line
+            output << flush_prose_buffer!(index)
+            prefix = "#{@pending_indent}#{ch}"
+            @pending_indent.clear
+            @line_phase = :table_row
+            return output + emit_text_delta(index, prefix)
           else
             # Normal prose line start
             @buffer << @pending_indent
@@ -164,6 +171,12 @@ module Ljack
             @line_phase = :body
             return append_prose_char(index, ch)
           end
+        end
+
+        # State 1b: Inside a Markdown table row (passthrough verbatim until newline)
+        if @line_phase == :table_row
+          @line_phase = :indent if ch == "\n"
+          return emit_text_delta(index, ch)
         end
 
         # State 2: Collecting consecutive fence characters (` or ~)

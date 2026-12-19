@@ -27,6 +27,26 @@ class PipelineTest < Minitest::Test
     assert_equal "1. 設定が必要です。", pipeline.transform("1. 設定を行う必要があります。")
   end
 
+  def test_bypasses_markdown_tables_and_horizontal_rules
+    calls = []
+    pipeline = Ljack::Pipeline.new(Ljack::Config.new, rewriter: ->(s) { calls << s; "MUTATED" })
+
+    table_lines = [
+      "| 言語 | 役割 | 例 |",
+      "|---|---|---|",
+      "| HTML | 中身と構造 | 「これは見出し」「これは段落」 |",
+      "言語 | 役割 | 例",
+      "---|---|---",
+      "---",
+      "***"
+    ]
+
+    table_lines.each do |line|
+      assert_equal line, pipeline.transform(line)
+    end
+    assert_empty calls, "Markdown tables and horizontal rules must bypass the Seq2Seq model"
+  end
+
   def test_guards_fall_back_to_original_when_model_corrupts_output
     corrupting_rewriter = lambda do |s|
       case s

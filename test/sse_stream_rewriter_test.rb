@@ -131,4 +131,34 @@ class SseStreamRewriterTest < Minitest::Test
     assert_includes text, "```inline``` を使えます。\n"
     assert_includes text, "次の行も確認できます。\n"
   end
+
+  def test_bypasses_markdown_table_rows_even_with_periods_in_cells
+    rewriter = Ljack::Sse::StreamRewriter.new(transformer: stub_transformer)
+
+    markdown = <<~MD
+      以下を使用することができます。
+      | 言語 | 役割 | 例 |
+      |---|---|---|
+      | HTML | 中身と構造。使用することができます | 「これは見出し」 |
+      | CSS | 見た目 | 「見出しは赤で大きく」 |
+      表の後も確認することができます。
+    MD
+
+    raw_stream = +""
+    raw_stream << sse("content_block_start", { "type" => "content_block_start", "index" => 0, "content_block" => { "type" => "text", "text" => "" } })
+    raw_stream << sse("content_block_delta", { "type" => "content_block_delta", "index" => 0, "delta" => { "type" => "text_delta", "text" => markdown } })
+    raw_stream << sse("content_block_stop", { "type" => "content_block_stop", "index" => 0 })
+
+    output = +""
+    raw_stream.bytes.each_slice(17) { |slice| output << rewriter.feed(slice.pack("C*")) }
+    output << rewriter.finish
+
+    text = collect_text_deltas(output).join
+    assert_includes text, "以下を使えます。\n"
+    assert_includes text, "| 言語 | 役割 | 例 |\n"
+    assert_includes text, "|---|---|---|\n"
+    assert_includes text, "| HTML | 中身と構造。使用することができます | 「これは見出し」 |\n"
+    assert_includes text, "| CSS | 見た目 | 「見出しは赤で大きく」 |\n"
+    assert_includes text, "表の後も確認できます。\n"
+  end
 end

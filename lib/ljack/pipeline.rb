@@ -11,6 +11,8 @@ module Ljack
   class Pipeline
     MARKDOWN_PREFIX_RE = /\A([ \t]*(?:\#{1,6}[ \t]+|[-*+][ \t]+|\d+\.[ \t]+|>[ \t]+))/
     HEADING_PREFIX_RE = /\A[ \t]*\#{1,6}[ \t]+/
+    TABLE_ROW_RE = /\A[ \t]*\||\|[ \t]*\z|\A[ \t]*:?-{2,}:?[ \t]*(?:\|[ \t]*:?-{2,}:?[ \t]*)+\z/
+    HORIZONTAL_RULE_RE = /\A[ \t]*(?:[-*_][ \t]*){3,}\z/
     NEGATION_RE = /(?:ない|ません|なく|せず|ずに|禁止|不可|不要|非対応|無効|できません|できない|ありません)/
     REQUEST_ENDING_RE = /(?:ください|ましょう)[。！!]?\z/
     QUESTION_ENDING_RE = /(?:[？?]|(?:でしょうか|ますか|ですか)[。]?)\z/
@@ -36,6 +38,7 @@ module Ljack
 
     def transform(text)
       return text if text.nil? || text.strip.empty?
+      return text if structural_markdown_line?(text)
 
       # Preserve Markdown structural prefixes (headings, bullets, blockquotes) verbatim
       md_prefix = ""
@@ -71,6 +74,15 @@ module Ljack
     end
 
     private
+
+    def structural_markdown_line?(text)
+      stripped = text.strip
+      return true if stripped.match?(HORIZONTAL_RULE_RE)
+      return true if stripped.match?(TABLE_ROW_RE)
+      return true if stripped.count("|") >= 2
+
+      false
+    end
 
     def generate_candidate(masked)
       if @rewriter
