@@ -19,19 +19,20 @@ from transformers import AutoModelForSeq2SeqLM, AutoTokenizer, get_cosine_schedu
 
 
 PROBE_SENTENCES = [
-    # Must preserve verbatim (unseen natural Japanese requests, questions, tech explanations)
+    # Must preserve verbatim (unseen natural Japanese + legitimate 版 / 静か / 生)
     "特定の書き方やプロパティについて知りたいことがあれば聞いてください。",
-    "CSS（Cascading Style Sheets）は、Webページの見た目を決めるための言語です。",
-    "JavaScript：動きや処理を書く（クリックしたときの反応など）",
-    "画面の大きさに合わせて見た目を変える（スマホ対応＝「レスポンシブデザイン」と呼びます）",
+    "日本語版のドキュメントを参照してください。",
+    "ベータ版の機能なので仕様が変わる場合があります。",
+    "夜のオフィスはとても静かです。",
     "アニメーションやホバー時の変化をつける",
-    "この設定で問題ありませんか？",
-    "まずは手元で試してみてください。",
-    # Must naturalize cleanly without corrupting tech terms, numbers, or placeholders
-    "重要な点として、この機能を使用することによって作業効率を大幅に向上させることができます。",
-    "Dockerコンテナを使用することによって、開発環境と本番環境の差異を最小限に抑えることができます。",
-    "ホバー時のアニメーションを実装するためには、CSSの疑似クラスを使用することができます。",
-    "この設定は、__LJACK_PH_0__ を編集することによって変更することができます。",
+    # Must rewrite Claude-isms cleanly
+    "最新の版にアップデートしてください。",
+    "Rubyの版を確認する必要があります。",
+    "このプロパティには生の値が入ります。",
+    "例外を握りつぶすと処理が静かに壊れることがあります。",
+    "新カラム追加後に既存データのバックフィルが必要です。",
+    "この処理は高価な操作なのでキャッシュすべきです。",
+    "既存のワークフローとシームレスに連携できます。",
     "文字サイズは32pxに設定することができます。",
 ]
 
