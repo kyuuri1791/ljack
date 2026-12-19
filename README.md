@@ -4,25 +4,25 @@
 
 Claude Code の `ANTHROPIC_BASE_URL` を差し替えて、ストリーミング出力中の日本語テキストだけを ONNX 言語モデルで書き換えます（`tool_use`・`thinking`・CommonMark コードブロック・テーブル・インラインコード・URL・見出しは保護）。
 
-## インストールと起動（Python 不要 / Ruby 3.2+）
+## インストールと起動
 
-GitHub Releases に `ljack-t5-small-onnx.tar.gz`（および `.sha256` / `.gem`）が置いてあるため、Ruby 3.2+ だけでそのまま使い始められます。
+Ruby 3.2 以上が必要です。
 
 ```bash
-# 1. gem をインストール（clone して install する場合）
+# 1. gem をインストール
 git clone https://github.com/kyuuri1791/ljack.git
 cd ljack
 bundle install
 bundle exec rake install
 
-# （または Releases の .gem を使う場合）
+# （または GitHub Releases の .gem からインストール）
 # curl -LO https://github.com/kyuuri1791/ljack/releases/latest/download/ljack-0.6.0.gem
 # gem install ./ljack-0.6.0.gem
 
-# 2. 学習済み ONNX モデルを SHA-256 検証付きで ~/.cache/ljack/models/ljack-t5-small-onnx へ自動取得
+# 2. 学習済み ONNX モデルを取得（~/.cache/ljack/models/ljack-t5-small-onnx へ展開）
 ljack download-model --github kyuuri1791/ljack
 
-# 3. プロキシ起動（キャッシュ済みモデルを自動検出するため --model 指定不要）
+# 3. プロキシ起動
 ljack serve --log-rewrites
 ```
 
