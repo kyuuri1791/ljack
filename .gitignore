@@ -4,6 +4,7 @@
 /dist/
 /pkg/
 /tmp/
+Gemfile.lock
 *.gem
 *.pyc
 __pycache__/
