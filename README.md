@@ -2,7 +2,7 @@
 
 `async` / `async-http` 製のローカル SSE リバースプロキシと、Pure Ruby で記述した ONNX Seq2Seq 自己回帰推論ループで日本語テキストをリアルタイムにリライトする gem です（Ruby 3.2+ 対応）。
 
-Claude Code の `ANTHROPIC_BASE_URL` を差し替えて、ストリーミング出力中の日本語テキストだけを ONNX 言語モデルで書き換えます（`tool_use`・`thinking`・CommonMark コードブロック・テーブル・インラインコード・URL・見出しは保護）。
+Claude Code の `ANTHROPIC_BASE_URL` を差し替えて、ストリーミング出力中の日本語テキストを ONNX 言語モデルで自然な日本語に書き換えます。
 
 ## インストールと起動
 
