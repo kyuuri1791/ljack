@@ -2,32 +2,11 @@
 
 `async` / `async-http` 製のローカル SSE リバースプロキシと、Pure Ruby で記述した ONNX Seq2Seq 自己回帰推論ループで日本語テキストをリアルタイムにリライトする gem です（Ruby 3.2+ 対応）。
 
-Claude Code の `ANTHROPIC_BASE_URL` を差し替えて、ストリーミング出力中の日本語テキストだけを ONNX 言語モデルで書き換えます（`tool_use`・`thinking`・CommonMark コードブロック・インラインコード・URL・見出しは保護）。
+Claude Code の `ANTHROPIC_BASE_URL` を差し替えて、ストリーミング出力中の日本語テキストだけを ONNX 言語モデルで書き換えます（`tool_use`・`thinking`・CommonMark コードブロック・テーブル・インラインコード・URL・見出しは保護）。
 
-## アーキテクチャ
+## インストールと起動（Python 不要 / Ruby 3.2+）
 
-```text
-Claude Code (ANTHROPIC_BASE_URL=http://127.0.0.1:8787)
-  │
-  ▼
-[Async::HTTP::Server / Client (Non-blocking Fibers)]
-  ├─ 非SSEリクエスト・tool_use・thinking・コードフェンス（```/~~~/インデント/4連+）は素通し
-  └─ SSE text_delta を文単位（。！？\n）でバッファリング
-       │
-       ▼
-  [Ljack::Pipeline]
-    ├─ Stage 1: Markdown 接頭辞分離（見出しスキップ）・インラインコード/URL マスキング
-    ├─ Stage 2: Ljack::Onnx::InferenceWorker + Ljack::Onnx::Seq2Seq
-    │    • OrtApi::Run を FFI blocking: true でラップして GVL を解放し、
-    │      Thread::Queue 経由で Async イベントループを止めずに ONNX 推論を実行
-    │    • encoder_hidden_states / past_key_values は OrtValue のままゼロコピー再利用
-    │    • stateless / split KV-cache / merged KV-cache (use_cache_branch) の 3 形式に対応
-    └─ Stage 3: 出力整合性ガード（プレースホルダ・英字技術語・数値・否定極性）＋復元
-```
-
-## 別 PC でのインストールと起動（Python 不要 / Ruby 3.2+ のみ）
-
-GitHub Releases に `ljack-t5-small-onnx.tar.gz`（および `.sha256` / `.gem`）が置いてあるため、別 PC では Ruby だけで完結します。
+GitHub Releases に `ljack-t5-small-onnx.tar.gz`（および `.sha256` / `.gem`）が置いてあるため、Ruby 3.2+ だけでそのまま使い始められます。
 
 ```bash
 # 1. gem をインストール（clone して install する場合）
@@ -51,6 +30,27 @@ ljack serve --log-rewrites
 
 ```bash
 ANTHROPIC_BASE_URL=http://127.0.0.1:8787 claude
+```
+
+## アーキテクチャ
+
+```text
+Claude Code (ANTHROPIC_BASE_URL=http://127.0.0.1:8787)
+  │
+  ▼
+[Async::HTTP::Server / Client (Non-blocking Fibers)]
+  ├─ 非SSEリクエスト・tool_use・thinking・コードフェンス（```/~~~/インデント/4連+）・テーブル行は素通し
+  └─ SSE text_delta を文単位（。！？\n）でバッファリング
+       │
+       ▼
+  [Ljack::Pipeline]
+    ├─ Stage 1: Markdown 接頭辞分離（見出し・テーブル・水平線スキップ）・インラインコード/URL マスキング
+    ├─ Stage 2: Ljack::Onnx::InferenceWorker + Ljack::Onnx::Seq2Seq
+    │    • OrtApi::Run を FFI blocking: true でラップして GVL を解放し、
+    │      Thread::Queue 経由で Async イベントループを止めずに ONNX 推論を実行
+    │    • encoder_hidden_states / past_key_values は OrtValue のままゼロコピー再利用
+    │    • stateless / split KV-cache / merged KV-cache (use_cache_branch) の 3 形式に対応
+    └─ Stage 3: 出力整合性ガード（プレースホルダ・英字技術語・数値・文末否定・依頼/疑問・反復検知）＋復元
 ```
 
 ## テスト・動作確認
