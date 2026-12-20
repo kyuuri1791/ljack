@@ -103,9 +103,10 @@ module Ljack
 
     def run_setup(args)
       force = false
+
       parser = OptionParser.new do |o|
         o.banner = "Usage: ljack setup [options]"
-        o.on("--force", "Re-download prebuilt llama-server even if already installed") { force = true }
+        o.on("--force", "Re-download llama-server, model, and LoRA adapter even if cached") { force = true }
         o.on("-h", "--help", "Show help") do
           puts o
           exit 0
@@ -116,53 +117,36 @@ module Ljack
       existing = Ljack::Llm::ServerManager.find_binary
       if existing && !force
         puts "[ljack] llama-server is already available: #{existing}"
-        spec = Ljack::Llm::ServerManager.resolve_model_spec("auto")
-        puts "[ljack] Auto-selected default model for this machine: #{spec.label}"
-        puts "Ready! Start proxy with:"
-        puts "  ljack serve --log-rewrites"
-        return
-      end
-
-      if Ljack::Llm::ServerManager.macos?
-        puts <<~MSG
-          [ljack] On macOS (Apple Silicon M2+), install llama.cpp with Homebrew:
-            brew install llama.cpp
-
-          Then start ljack (downloads the GGUF model automatically on first run):
-            ljack serve --log-rewrites
-        MSG
-      elsif Ljack::Llm::ServerManager.linux? && RUBY_PLATFORM.include?("x86_64")
-        vram = Ljack::Llm::ServerManager.detect_nvidia_vram_mib
-        unless vram
+      else
+        if Ljack::Llm::ServerManager.linux? && !Ljack::Llm::ServerManager.detect_nvidia_vram_mib
           $stderr.puts "[ljack] Warning: NVIDIA GPU was not detected via nvidia-smi."
         end
-        installed = Ljack::Llm::ServerManager.install_cuda_binary!
-        spec = Ljack::Llm::ServerManager.resolve_model_spec("auto")
-        puts "Ready! Installed: #{installed}"
-        puts "Auto-selected model: #{spec.label}"
-        puts "Start proxy with:"
-        puts "  ljack serve --log-rewrites"
-      else
-        $stderr.puts Ljack::Llm::ServerManager.missing_binary_message
-        exit 1
+        installed = Ljack::Llm::ServerManager.install_binary!
+        puts "[ljack] Installed llama-server: #{installed}"
       end
+
+      spec = Ljack::Llm::ServerManager.resolve_model_spec
+      model_path = Ljack::Llm::ServerManager.download_model!(spec, force: force)
+      puts "[ljack] Base model ready: #{model_path}"
+
+      lora = Ljack::Llm::ServerManager.download_lora!(asset: spec.default_lora_asset, force: force)
+      puts "[ljack] LoRA adapter ready: #{lora}"
+
+      puts "Ready! Start proxy with:"
+      puts "  ljack serve --log-rewrites"
     rescue Ljack::Error => e
       $stderr.puts e.message
       exit 1
     end
 
     def prepare_llm_backend!(config)
-      if config.llm_url && !config.llm_url.strip.empty?
-        config.llm_model = "local" if config.llm_model == "auto"
-        return "external, model=#{config.llm_model}"
-      end
-
       manager = Ljack::Llm::ServerManager.new(config)
       yield manager
       config.llm_url = manager.start
-      config.no_think = manager.model_spec.no_think if config.no_think.nil?
-      config.llm_model = manager.model_spec.key
-      "managed llama-server, #{manager.model_spec.label}"
+      config.llm_model = manager.model_spec.filename
+      config.lora_path = manager.lora_path
+      lora_tag = manager.lora_path ? " + LoRA" : ""
+      "llama-server, #{manager.model_spec.label}#{lora_tag}"
     end
 
     def parse_common_options(args, banner:)
@@ -172,17 +156,16 @@ module Ljack
         o.banner = banner
         o.on("--listen URL", "Proxy listen URL (default: #{Config::DEFAULT_LISTEN_URL})") { |v| opts[:listen_url] = v }
         o.on("--upstream URL", "Upstream API URL (default: #{Config::DEFAULT_UPSTREAM_URL})") { |v| opts[:upstream_url] = v }
-        o.on("--llm-url URL", "External OpenAI-compatible local LLM URL (e.g. http://127.0.0.1:8080/v1)") { |v| opts[:llm_url] = v }
-        o.on("--model MODEL", "Model preset (auto|4b|8b), HF repo (owner/repo:Q4_K_M), or local .gguf path (default: auto)") { |v| opts[:llm_model] = v }
+        o.on("--model PATH", "Path to a custom local .gguf model (default: cached Qwen3-4B-Instruct-2507)") { |v| opts[:llm_model] = v }
+        o.on("--lora PATH", "Path to a custom GGUF LoRA adapter (default: cached ljack LoRA)") { |v| opts[:lora_path] = v }
         o.on("--max-tokens N", Integer, "Max tokens per rewritten sentence (default: #{Config::DEFAULT_MAX_TOKENS})") { |v| opts[:max_tokens] = v }
         o.on("--llm-timeout SEC", Float, "Timeout in seconds for local LLM requests (default: #{Config::DEFAULT_LLM_TIMEOUT})") { |v| opts[:llm_timeout] = v }
         o.on("--system-prompt FILE", "Path to custom system prompt text file") do |path|
           opts[:system_prompt] = File.read(path, encoding: "UTF-8")
         end
-        o.on("--[no-]think", "Enable/disable thinking tokens (default: auto per model)") { |v| opts[:no_think] = !v }
         o.on("--llama-server PATH", "Path to llama-server binary (auto-detected by default)") { |v| opts[:llama_server_bin] = v }
         o.on("--llama-port PORT", Integer, "Port for managed llama-server (default: auto free port)") { |v| opts[:llama_port] = v }
-        o.on("--[no-]spec", "Enable/disable ngram-simple speculative decoding on managed llama-server (default: true)") { |v| opts[:speculative_decoding] = v }
+        o.on("--[no-]spec", "Enable/disable ngram-simple speculative decoding on llama-server (default: true)") { |v| opts[:speculative_decoding] = v }
         o.on("--log-rewrites", "Log rewritten segments to stderr") { opts[:log_rewrites] = true }
         o.on("-h", "--help", "Show help") do
           puts o
@@ -199,9 +182,9 @@ module Ljack
         ljack #{Ljack::VERSION} - Local async SSE reverse proxy for naturalizing Japanese via local LLM
 
         Commands:
-          ljack serve [options]          Start local SSE reverse proxy (auto-starts llama-server unless --llm-url is set)
+          ljack serve [options]          Start local SSE reverse proxy
           ljack transform [options] TEXT Transform a single text string (or stdin)
-          ljack setup [options]          Check or install llama-server (auto-installs CUDA build on Linux x64)
+          ljack setup [options]          Download llama-server, base model, and default LoRA adapter into ~/.cache/ljack/
           ljack version                  Print version
       HELP
     end

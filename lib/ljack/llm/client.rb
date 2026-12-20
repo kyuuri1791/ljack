@@ -13,7 +13,7 @@ require_relative "prompt"
 
 module Ljack
   module Llm
-    # Local OpenAI-compatible HTTP client (/v1/chat/completions) for llama-server / Ollama / etc.
+    # Local HTTP client (/v1/chat/completions) for managed llama-server.
     #
     # Uses non-blocking Async::HTTP::Client with keep-alive when invoked inside an Async::Task,
     # and falls back to persistent Net::HTTP when invoked synchronously (e.g. `ljack transform`).
@@ -21,7 +21,7 @@ module Ljack
       THINK_BLOCK_RE = /\A<think>.*?<\/think>\s*/m
       WARMUP_TEXT = "これはウォームアップ用のテスト文です。"
 
-      attr_reader :endpoint_url, :model_name, :no_think
+      attr_reader :endpoint_url, :model_name, :system_prompt
 
       def initialize(config)
         raise ArgumentError, "config.llm_url must be configured" if config.llm_url.nil? || config.llm_url.strip.empty?
@@ -32,8 +32,6 @@ module Ljack
         @timeout = config.llm_timeout.to_f
         @max_tokens = config.max_tokens.to_i
         @system_prompt = Prompt.resolve(config.system_prompt)
-        @no_think = config.no_think.nil? ? infer_no_think(@model_name) : !!config.no_think
-        @send_chat_template_kwargs = @no_think
 
         @async_endpoint = nil
         @async_client = nil
@@ -44,14 +42,7 @@ module Ljack
       # Rewrites a single masked Japanese sentence. Returns nil on transport/API error
       # so Pipeline safely falls back to the original text without interrupting the SSE stream.
       def generate(text)
-        status, body = post_chat_completion(text, include_template_kwargs: @send_chat_template_kwargs)
-
-        # Some non-llama.cpp servers (e.g. Ollama) reject llama.cpp-specific fields with 400/422.
-        # Retry once without `chat_template_kwargs` and disable it for subsequent calls.
-        if @send_chat_template_kwargs && (status == 400 || status == 422)
-          @send_chat_template_kwargs = false
-          status, body = post_chat_completion(text, include_template_kwargs: false)
-        end
+        status, body = post_chat_completion(text)
 
         unless status == 200
           $stderr.puts("[ljack llm warning] HTTP #{status} from #{@endpoint_url}: #{body.to_s[0, 200]}")
@@ -84,31 +75,21 @@ module Ljack
         "#{stripped}/v1/chat/completions"
       end
 
-      def infer_no_think(model_name)
-        name = model_name.to_s.downcase
-        return false if name.include?("instruct-2507") || name.include?("4b")
-
-        name.include?("qwen3") || name == "8b"
-      end
-
-      def build_payload(text, include_template_kwargs:)
-        user_content = @no_think ? "/no_think\n#{text}" : text
-        payload = {
+      def build_payload(text)
+        JSON.generate(
           model: @model_name,
           messages: [
             { role: "system", content: @system_prompt },
-            { role: "user", content: user_content }
+            { role: "user", content: text }
           ],
           temperature: 0.0,
           max_tokens: @max_tokens,
           cache_prompt: true
-        }
-        payload[:chat_template_kwargs] = { enable_thinking: false } if include_template_kwargs
-        JSON.generate(payload)
+        )
       end
 
-      def post_chat_completion(text, include_template_kwargs:)
-        json_body = build_payload(text, include_template_kwargs: include_template_kwargs)
+      def post_chat_completion(text)
+        json_body = build_payload(text)
 
         if Async::Task.current?
           post_async(json_body)

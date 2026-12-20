@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "digest"
 require "fileutils"
 require "json"
 require "net/http"
@@ -9,34 +10,26 @@ require "uri"
 
 module Ljack
   module Llm
-    # Manages a local `llama-server` subprocess (Apple Silicon Metal / NVIDIA CUDA):
-    #   - Auto-selects an optimal Qwen3 preset (`4b` on M2 Air 8-16GB, `8b` on 8GB+ NVIDIA / 24GB+ Mac)
-    #   - Launches `llama-server` with GPU offload (`-ngl 99`), Flash Attention, KV-cache reuse,
-    #     and lossless n-gram speculative decoding (`--spec-type ngram-simple`)
-    #   - Downloads models automatically via llama.cpp's built-in `-hf` cache
-    #   - Provides `install_cuda_binary!` for one-command Linux/WSL2 NVIDIA setup
+    # Manages the local `llama-server` subprocess (Apple Silicon Metal / NVIDIA CUDA)
+    # and explicit asset downloads under `~/.cache/ljack/`:
+    #   - `ljack setup` explicitly downloads llama-server, Qwen3-4B-Instruct-2507 (Q4_K_M),
+    #     and the fine-tuned ljack LoRA adapter
+    #   - `ljack serve` / `transform` never download anything automatically; they run strictly offline
+    #     from local files (`-m <path> --lora <path>`)
     class ServerManager
-      ModelSpec = Struct.new(:key, :hf_repo, :local_path, :no_think, :label, keyword_init: true)
+      ModelSpec = Struct.new(:filename, :download_url, :local_path, :label, :default_lora_asset, keyword_init: true)
 
-      MODEL_PRESETS = {
-        "8b" => {
-          hf_repo: "unsloth/Qwen3-8B-GGUF:Q4_K_M",
-          no_think: true,
-          label: "Qwen3-8B (Q4_K_M, ~4.7GB)"
-        },
-        "4b" => {
-          hf_repo: "unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M",
-          no_think: false,
-          label: "Qwen3-4B-Instruct-2507 (Q4_K_M, ~2.3GB)"
-        }
-      }.freeze
+      DEFAULT_MODEL_FILENAME = "Qwen3-4B-Instruct-2507-Q4_K_M.gguf"
+      DEFAULT_MODEL_URL = "https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/main/Qwen3-4B-Instruct-2507-Q4_K_M.gguf"
+      DEFAULT_MODEL_LABEL = "Qwen3-4B-Instruct-2507 (Q4_K_M, ~2.3GB)"
+      DEFAULT_LORA_ASSET = "ljack-qwen3-4b-lora.gguf"
 
-      DEFAULT_CTX_SIZE = 2048
-      DEFAULT_STARTUP_TIMEOUT = 600
+      CTX_SIZE = 1024
+      DEFAULT_STARTUP_TIMEOUT = 120
       MAX_REDIRECTS = 10
       GITHUB_RELEASES_API = "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10"
 
-      attr_reader :config, :port, :pid, :model_spec, :binary_path, :log_path
+      attr_reader :config, :port, :pid, :model_spec, :binary_path, :lora_path, :log_path
 
       def initialize(config, io: $stderr)
         @config = config
@@ -45,6 +38,7 @@ module Ljack
         @port = nil
         @model_spec = nil
         @binary_path = nil
+        @lora_path = nil
         @log_path = File.join(self.class.cache_root, "llama-server.log")
       end
 
@@ -56,18 +50,22 @@ module Ljack
 
       def start(startup_timeout: DEFAULT_STARTUP_TIMEOUT)
         @binary_path = self.class.find_binary(@config.llama_server_bin)
-        unless @binary_path
-          raise Ljack::Error, self.class.missing_binary_message
-        end
+        raise Ljack::Error, self.class.missing_binary_message unless @binary_path
 
         @model_spec = self.class.resolve_model_spec(@config.llm_model)
+        unless File.file?(@model_spec.local_path)
+          raise Ljack::Error, self.class.missing_model_message(@model_spec)
+        end
+
+        @lora_path = resolve_local_lora_path!
         @port = @config.llama_port || allocate_free_port
 
         FileUtils.mkdir_p(File.dirname(@log_path))
         cmd = build_command
         env = self.class.runtime_env(@binary_path)
 
-        @io&.puts("[ljack] Starting llama-server (#{@model_spec.label}) on 127.0.0.1:#{@port} ...")
+        lora_note = @lora_path ? " + LoRA (#{File.basename(@lora_path)})" : ""
+        @io&.puts("[ljack] Starting llama-server (#{@model_spec.label}#{lora_note}) on 127.0.0.1:#{@port} ...")
         @pid = Process.spawn(env, *cmd, [:out, :err] => [@log_path, "w"])
 
         wait_until_ready!(timeout: startup_timeout)
@@ -107,23 +105,19 @@ module Ljack
         end
       end
 
-      def build_command(bin: @binary_path, port: @port, model_spec: @model_spec)
+      def build_command(bin: @binary_path, port: @port, model_spec: @model_spec, lora_path: @lora_path)
         cmd = [
           bin,
           "--host", "127.0.0.1",
           "--port", port.to_s,
           "-ngl", "99",
-          "-c", DEFAULT_CTX_SIZE.to_s,
+          "-c", CTX_SIZE.to_s,
           "-np", "1",
           "-fa", "on"
         ]
         cmd.concat(["--spec-type", "ngram-simple"]) if @config.speculative_decoding
-
-        if model_spec.local_path
-          cmd.concat(["-m", model_spec.local_path])
-        else
-          cmd.concat(["-hf", model_spec.hf_repo])
-        end
+        cmd.concat(["--lora", lora_path]) if lora_path && !lora_path.empty?
+        cmd.concat(["-m", model_spec.local_path])
         cmd
       end
 
@@ -142,12 +136,32 @@ module Ljack
           File.join(managed_bin_dir, "llama-server")
         end
 
+        def models_cache_dir
+          File.join(cache_root, "models")
+        end
+
+        def lora_cache_dir
+          File.join(cache_root, "lora")
+        end
+
+        def default_lora_path(asset = DEFAULT_LORA_ASSET)
+          File.join(lora_cache_dir, asset)
+        end
+
         def macos?
           RUBY_PLATFORM.include?("darwin")
         end
 
         def linux?
           RUBY_PLATFORM.include?("linux")
+        end
+
+        def arm64?
+          RUBY_PLATFORM.include?("arm64") || RUBY_PLATFORM.include?("aarch64")
+        end
+
+        def x86_64?
+          RUBY_PLATFORM.include?("x86_64")
         end
 
         def find_binary(explicit = nil)
@@ -172,68 +186,26 @@ module Ljack
           extra_paths.find { |path| File.executable?(path) && !File.directory?(path) }
         end
 
-        def resolve_model_spec(model_arg, macos: macos?, mac_mem_gb: nil, nvidia_vram_mib: nil)
-          raw = (model_arg.nil? || model_arg.strip.empty?) ? "auto" : model_arg.strip
-          key = raw.downcase
-
-          if key == "auto"
-            key = auto_preset_key(
-              macos: macos,
-              mac_mem_gb: mac_mem_gb,
-              nvidia_vram_mib: nvidia_vram_mib
-            )
-          end
-
-          if MODEL_PRESETS.key?(key)
-            preset = MODEL_PRESETS[key]
+        def resolve_model_spec(model_arg = nil)
+          if model_arg.nil? || model_arg.strip.empty?
             return ModelSpec.new(
-              key: key,
-              hf_repo: preset[:hf_repo],
-              local_path: nil,
-              no_think: preset[:no_think],
-              label: preset[:label]
+              filename: DEFAULT_MODEL_FILENAME,
+              download_url: DEFAULT_MODEL_URL,
+              local_path: File.join(models_cache_dir, DEFAULT_MODEL_FILENAME),
+              label: DEFAULT_MODEL_LABEL,
+              default_lora_asset: DEFAULT_LORA_ASSET
             )
           end
 
-          expanded = File.expand_path(raw)
-          if File.file?(expanded)
-            name = File.basename(expanded)
-            return ModelSpec.new(
-              key: name,
-              hf_repo: nil,
-              local_path: expanded,
-              no_think: infer_no_think(name),
-              label: name
-            )
-          end
-
+          expanded = File.expand_path(model_arg.strip)
+          name = File.basename(expanded)
           ModelSpec.new(
-            key: raw,
-            hf_repo: raw,
-            local_path: nil,
-            no_think: infer_no_think(raw),
-            label: raw
+            filename: name,
+            download_url: nil,
+            local_path: expanded,
+            label: name,
+            default_lora_asset: nil
           )
-        end
-
-        def auto_preset_key(macos: macos?, mac_mem_gb: nil, nvidia_vram_mib: nil)
-          if macos
-            mem_gb = mac_mem_gb.nil? ? detect_mac_memory_gb : mac_mem_gb
-            mem_gb && mem_gb >= 24 ? "8b" : "4b"
-          else
-            vram = nvidia_vram_mib.nil? ? detect_nvidia_vram_mib : nvidia_vram_mib
-            vram && vram >= 7500 ? "8b" : "4b"
-          end
-        end
-
-        def detect_mac_memory_gb
-          out, status = Open3.capture2("sysctl", "-n", "hw.memsize")
-          return nil unless status.success?
-
-          bytes = out.strip.to_i
-          bytes > 0 ? (bytes / (1024.0**3)).round : nil
-        rescue StandardError
-          nil
         end
 
         def detect_nvidia_vram_mib
@@ -251,40 +223,158 @@ module Ljack
         end
 
         def runtime_env(binary_path)
-          return {} unless linux?
-
-          paths = [File.dirname(File.expand_path(binary_path))]
-          paths << "/usr/lib/wsl/lib" if Dir.exist?("/usr/lib/wsl/lib")
-          existing = ENV["LD_LIBRARY_PATH"].to_s
-          paths << existing unless existing.empty?
-          { "LD_LIBRARY_PATH" => paths.uniq.join(":") }
-        end
-
-        def missing_binary_message
-          if macos?
-            <<~MSG
-              [ljack] `llama-server` was not found.
-                Install llama.cpp via Homebrew (Apple Silicon Metal enabled automatically):
-                  brew install llama.cpp
-                Or point ljack to an existing server:
-                  ljack serve --llm-url http://127.0.0.1:8080/v1
-            MSG
+          dir = File.dirname(File.expand_path(binary_path))
+          if linux?
+            paths = [dir]
+            paths << "/usr/lib/wsl/lib" if Dir.exist?("/usr/lib/wsl/lib")
+            existing = ENV["LD_LIBRARY_PATH"].to_s
+            paths << existing unless existing.empty?
+            { "LD_LIBRARY_PATH" => paths.uniq.join(":") }
+          elsif macos?
+            paths = [dir]
+            existing = ENV["DYLD_LIBRARY_PATH"].to_s
+            paths << existing unless existing.empty?
+            { "DYLD_LIBRARY_PATH" => paths.uniq.join(":") }
           else
-            <<~MSG
-              [ljack] `llama-server` was not found.
-                Install prebuilt CUDA llama-server automatically:
-                  ljack setup
-                Or point ljack to an existing server:
-                  ljack serve --llm-url http://127.0.0.1:8080/v1
-            MSG
+            {}
           end
         end
 
-        # Downloads prebuilt Linux x64 CUDA 12.8 llama-server + cudart into ~/.cache/ljack/llama-server/
-        def install_cuda_binary!(dest_dir: managed_bin_dir, io: $stderr)
-          raise Ljack::Error, "CUDA binary auto-install is only supported on Linux x86_64" unless linux? && RUBY_PLATFORM.include?("x86_64")
+        def lora_release_url(repo: Config::DEFAULT_LORA_REPO, asset: DEFAULT_LORA_ASSET, tag: nil)
+          if tag && !tag.empty?
+            "https://github.com/#{repo}/releases/download/#{tag}/#{asset}"
+          else
+            "https://github.com/#{repo}/releases/latest/download/#{asset}"
+          end
+        end
 
-          io&.puts("[ljack] Fetching latest llama.cpp CUDA 12.8 release metadata...")
+        def download_model!(model_spec = resolve_model_spec, force: false, io: $stderr)
+          dest_path = model_spec.local_path
+          return dest_path if File.file?(dest_path) && !force
+
+          unless model_spec.download_url
+            raise Ljack::Error, "No download URL for custom model path: #{dest_path}"
+          end
+
+          FileUtils.mkdir_p(File.dirname(dest_path))
+          tmp_path = "#{dest_path}.#{Process.pid}.tmp"
+
+          begin
+            io&.puts("[ljack] Downloading base model (#{model_spec.label}) from #{model_spec.download_url} ...")
+            download_file(model_spec.download_url, tmp_path, io: io)
+            FileUtils.mv(tmp_path, dest_path)
+            io&.puts("[ljack] Saved base model to #{dest_path}")
+            dest_path
+          ensure
+            FileUtils.rm_f(tmp_path)
+          end
+        end
+
+        def download_lora!(asset: DEFAULT_LORA_ASSET, repo: Config::DEFAULT_LORA_REPO, dest_path: default_lora_path(asset), force: false, io: $stderr)
+          return dest_path if File.file?(dest_path) && !force
+
+          url = lora_release_url(repo: repo, asset: asset)
+          FileUtils.mkdir_p(File.dirname(dest_path))
+          tmp_path = "#{dest_path}.#{Process.pid}.tmp"
+
+          begin
+            io&.puts("[ljack] Downloading LoRA adapter (#{asset}) from #{url} ...")
+            download_file(url, tmp_path, io: io)
+
+            checksum = fetch_sidecar_sha256("#{url}.sha256")
+            if checksum
+              actual = Digest::SHA256.file(tmp_path).hexdigest
+              unless actual == checksum
+                raise Ljack::Error, "SHA-256 mismatch for #{asset}: expected #{checksum}, got #{actual}"
+              end
+              io&.puts("[ljack] LoRA SHA-256 verified: #{actual}")
+            end
+
+            FileUtils.mv(tmp_path, dest_path)
+            io&.puts("[ljack] Saved LoRA adapter to #{dest_path}")
+            dest_path
+          ensure
+            FileUtils.rm_f(tmp_path)
+          end
+        end
+
+        def missing_binary_message
+          <<~MSG
+            [ljack] `llama-server` was not found.
+              Download llama-server, base model, and LoRA adapter with:
+                ljack setup
+          MSG
+        end
+
+        def missing_model_message(model_spec)
+          if model_spec.download_url
+            <<~MSG
+              [ljack] Base model not found at #{model_spec.local_path}.
+                Download required assets with:
+                  ljack setup
+            MSG
+          else
+            "[ljack] Specified model file not found: #{model_spec.local_path}"
+          end
+        end
+
+        def missing_lora_message(path)
+          <<~MSG
+            [ljack] LoRA adapter not found at #{path}.
+              Download required assets with:
+                ljack setup
+          MSG
+        end
+
+        def install_binary!(dest_dir: managed_bin_dir, io: $stderr)
+          if macos? && arm64?
+            install_macos_arm64_binary!(dest_dir: dest_dir, io: io)
+          elsif linux? && x86_64?
+            install_cuda_binary!(dest_dir: dest_dir, io: io)
+          else
+            raise Ljack::Error, "Auto-install is supported on macOS (Apple Silicon) and Linux x86_64 (NVIDIA CUDA)."
+          end
+        end
+
+        def install_macos_arm64_binary!(dest_dir: managed_bin_dir, io: $stderr)
+          io&.puts("[ljack] Fetching latest llama.cpp macOS arm64 (Metal) release metadata...")
+          bin_asset, tag = fetch_latest_macos_arm64_asset
+
+          tmp_root = "#{dest_dir}.install.#{Process.pid}.tmp"
+          FileUtils.rm_rf(tmp_root)
+          FileUtils.mkdir_p(tmp_root)
+
+          begin
+            bin_tar = File.join(tmp_root, bin_asset["name"])
+            io&.puts("[ljack] Downloading #{bin_asset['name']} (#{tag})...")
+            download_file(bin_asset["browser_download_url"], bin_tar, io: io)
+
+            extract_dir = File.join(tmp_root, "extract")
+            FileUtils.mkdir_p(extract_dir)
+            io&.puts("[ljack] Extracting archive...")
+            raise Ljack::Error, "Failed to extract #{bin_tar}" unless system("tar", "-xzf", bin_tar, "-C", extract_dir)
+
+            llama_server_path = Dir.glob(File.join(extract_dir, "**", "llama-server")).find { |p| File.file?(p) }
+            raise Ljack::Error, "llama-server binary not found inside archive" unless llama_server_path
+
+            src_bin_dir = File.dirname(llama_server_path)
+            FileUtils.mkdir_p(File.dirname(dest_dir))
+            FileUtils.rm_rf(dest_dir)
+            FileUtils.mv(src_bin_dir, dest_dir)
+            installed = File.join(dest_dir, "llama-server")
+            FileUtils.chmod(0o755, installed)
+            system("xattr", "-dr", "com.apple.quarantine", dest_dir, out: File::NULL, err: File::NULL)
+            io&.puts("[ljack] Installed llama-server (#{tag}) to #{installed}")
+            installed
+          ensure
+            FileUtils.rm_rf(tmp_root)
+          end
+        end
+
+        def install_cuda_binary!(dest_dir: managed_bin_dir, io: $stderr)
+          raise Ljack::Error, "CUDA binary auto-install is only supported on Linux x86_64" unless linux? && x86_64?
+
+          io&.puts("[ljack] Fetching latest llama.cpp CUDA 12.x release metadata...")
           bin_asset, cudart_asset, tag = fetch_latest_cuda_assets
 
           tmp_root = "#{dest_dir}.install.#{Process.pid}.tmp"
@@ -329,11 +419,25 @@ module Ljack
 
         private
 
-        def infer_no_think(name)
-          lower = name.to_s.downcase
-          return false if lower.include?("instruct-2507")
+        def fetch_sidecar_sha256(url)
+          body = http_get_body(url)
+          hex = body.strip.split(/\s+/).first
+          hex.downcase if hex && hex.match?(/\A[0-9a-fA-F]{64}\z/)
+        rescue StandardError
+          nil
+        end
 
-          lower.include?("qwen3")
+        def fetch_latest_macos_arm64_asset
+          body = http_get_body(GITHUB_RELEASES_API)
+          releases = JSON.parse(body)
+
+          releases.each do |rel|
+            assets = rel["assets"] || []
+            bin_asset = assets.find { |a| a["name"] =~ /\Allama-b\d+-bin-macos-arm64\.tar\.gz\z/ }
+            return [bin_asset, rel["tag_name"]] if bin_asset
+          end
+
+          raise Ljack::Error, "Could not find macOS arm64 release asset in ggml-org/llama.cpp"
         end
 
         def fetch_latest_cuda_assets
@@ -401,7 +505,7 @@ module Ljack
                     downloaded += chunk.bytesize
                     if io && total && total > 0
                       pct = (downloaded * 100) / total
-                      if pct >= last_pct + 20 || downloaded == total
+                      if pct >= last_pct + 10 || downloaded == total
                         last_pct = pct
                         mb = (downloaded / (1024.0 * 1024.0)).round(1)
                         total_mb = (total / (1024.0 * 1024.0)).round(1)
@@ -422,6 +526,25 @@ module Ljack
 
       private
 
+      def resolve_local_lora_path!
+        if @config.lora_path && !@config.lora_path.strip.empty?
+          expanded = File.expand_path(@config.lora_path)
+          unless File.file?(expanded)
+            raise Ljack::Error, "Specified LoRA adapter file not found: #{expanded}"
+          end
+          return expanded
+        end
+
+        asset = @model_spec.default_lora_asset
+        return nil unless asset
+
+        cached = self.class.default_lora_path(asset)
+        unless File.file?(cached)
+          raise Ljack::Error, self.class.missing_lora_message(cached)
+        end
+        cached
+      end
+
       def allocate_free_port
         server = TCPServer.new("127.0.0.1", 0)
         port = server.addr[1]
@@ -431,8 +554,6 @@ module Ljack
 
       def wait_until_ready!(timeout:)
         deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout
-        started_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-        hinted = false
 
         loop do
           reaped = Process.waitpid(@pid, Process::WNOHANG)
@@ -443,17 +564,11 @@ module Ljack
 
           return true if healthy?
 
-          now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-          if !hinted && (now - started_at) >= 4.0
-            hinted = true
-            @io&.puts("[ljack] Waiting for llama-server (first run downloads the GGUF model to llama.cpp cache; log: #{@log_path}) ...")
-          end
-
-          if now >= deadline
+          if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
             raise Ljack::Error, "Timed out waiting for llama-server on 127.0.0.1:#{@port}.\n#{tail_log}"
           end
 
-          sleep(0.5)
+          sleep(0.25)
         end
       end
 

@@ -4,9 +4,9 @@ module Ljack
   class Config
     DEFAULT_LISTEN_URL = "http://127.0.0.1:8787"
     DEFAULT_UPSTREAM_URL = "https://api.anthropic.com"
-    DEFAULT_LLM_MODEL = "auto"
     DEFAULT_MAX_TOKENS = 160
     DEFAULT_LLM_TIMEOUT = 15.0
+    DEFAULT_LORA_REPO = "kyuuri1791/ljack"
 
     attr_accessor :listen_url,
                   :upstream_url,
@@ -15,10 +15,11 @@ module Ljack
                   :llm_timeout,
                   :max_tokens,
                   :system_prompt,
-                  :no_think,
                   :llama_server_bin,
                   :llama_port,
                   :speculative_decoding,
+                  :lora_path,
+                  :lora_repo,
                   :sentence_delimiters,
                   :max_buffer_chars,
                   :log_rewrites
@@ -27,14 +28,15 @@ module Ljack
       listen_url: DEFAULT_LISTEN_URL,
       upstream_url: DEFAULT_UPSTREAM_URL,
       llm_url: nil,
-      llm_model: DEFAULT_LLM_MODEL,
+      llm_model: nil,
       llm_timeout: DEFAULT_LLM_TIMEOUT,
       max_tokens: DEFAULT_MAX_TOKENS,
       system_prompt: nil,
-      no_think: nil,
       llama_server_bin: nil,
       llama_port: nil,
       speculative_decoding: true,
+      lora_path: nil,
+      lora_repo: DEFAULT_LORA_REPO,
       sentence_delimiters: /[。！？\n]/,
       max_buffer_chars: 400,
       log_rewrites: false
@@ -46,10 +48,11 @@ module Ljack
       @llm_timeout = llm_timeout
       @max_tokens = max_tokens
       @system_prompt = system_prompt
-      @no_think = no_think
       @llama_server_bin = llama_server_bin
       @llama_port = llama_port
       @speculative_decoding = speculative_decoding
+      @lora_path = lora_path
+      @lora_repo = lora_repo
       @sentence_delimiters = sentence_delimiters
       @max_buffer_chars = max_buffer_chars
       @log_rewrites = log_rewrites
