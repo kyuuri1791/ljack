@@ -21,10 +21,52 @@ class PipelineTest < Minitest::Test
     pipeline = Ljack::Pipeline.new(Ljack::Config.new, rewriter: stub_rewriter)
 
     assert_equal "## 書き方の例", pipeline.transform("## 書き方の例")
-    assert_empty calls, "Headings must bypass the Seq2Seq rewriter"
+    assert_empty calls, "Headings must bypass the rewriter"
 
     assert_equal "- この機能を使えます。", pipeline.transform("- この機能を使用することができます。")
     assert_equal "1. 設定が必要です。", pipeline.transform("1. 設定を行う必要があります。")
+    assert_equal "   この機能を使えます。", pipeline.transform("   この機能を使用することができます。")
+    assert_equal "  → この機能を使えます。", pipeline.transform("  → この機能を使用することができます。")
+  end
+
+  def test_preserves_plain_vs_polite_register
+    register_flipping_rewriter = lambda do |s|
+      case s
+      when /上限を付けている/ then "周辺 gem が puma のバージョン上限を設定しています"
+      when /動きます/ then "Unicorn は複数のプロセスで動く"
+      else s
+      end
+    end
+    pipeline = Ljack::Pipeline.new(Ljack::Config.new, rewriter: register_flipping_rewriter)
+
+    assert_equal(
+      "1. 周辺 gem が puma のバージョンに上限を付けている",
+      pipeline.transform("1. 周辺 gem が puma のバージョンに上限を付けている")
+    )
+    assert_equal(
+      "- Unicorn は複数のプロセスで動きます。",
+      pipeline.transform("- Unicorn は複数のプロセスで動きます。")
+    )
+  end
+
+  def test_ignores_punctuation_or_whitespace_only_changes
+    punct_rewriter = lambda do |s|
+      case s
+      when /頼って、/ then s.sub("頼って、", "頼って")
+      when /似たことができます\z/ then "#{s}。"
+      else s
+      end
+    end
+    pipeline = Ljack::Pipeline.new(Ljack::Config.new, rewriter: punct_rewriter)
+
+    assert_equal(
+      "Unicorn の `timeout` に頼って、詰まったリクエストを強制的に打ち切っていた場合は注意が必要です。",
+      pipeline.transform("Unicorn の `timeout` に頼って、詰まったリクエストを強制的に打ち切っていた場合は注意が必要です。")
+    )
+    assert_equal(
+      "- Puma 6 以降の `out_of_band` フックで似たことができます",
+      pipeline.transform("- Puma 6 以降の `out_of_band` フックで似たことができます")
+    )
   end
 
   def test_bypasses_markdown_tables_and_horizontal_rules
@@ -44,7 +86,7 @@ class PipelineTest < Minitest::Test
     table_lines.each do |line|
       assert_equal line, pipeline.transform(line)
     end
-    assert_empty calls, "Markdown tables and horizontal rules must bypass the Seq2Seq model"
+    assert_empty calls, "Markdown tables and horizontal rules must bypass the rewriter"
   end
 
   def test_skips_english_only_prose_and_preserves_markdown_link_delimiters
@@ -59,9 +101,8 @@ class PipelineTest < Minitest::Test
     english_lines.each do |line|
       assert_equal line, pipeline.transform(line)
     end
-    assert_empty calls, "Lines without Japanese prose must bypass the Seq2Seq model"
+    assert_empty calls, "Lines without Japanese prose must bypass the rewriter"
 
-    # Even on Japanese lines, corrupted Markdown brackets/bold/quotes must fall back
     corrupting = lambda do |s|
       case s
       when /公式ドキュメント/ then "[[公式ドキュメント](__LJACK_PH_0__) を確認できます。"
@@ -88,6 +129,29 @@ class PipelineTest < Minitest::Test
     assert_empty calls
   end
 
+  def test_allows_word_order_restructuring_for_numbers_and_ascii_terms
+    reordering_rewriter = lambda do |s|
+      case s
+      when /Rails 8\.1/
+        "Rails 8.1 を動かすには、(8.0 と同じく) Ruby 3.2.0 以上が必要です。"
+      when /PostgreSQL と Redis/
+        "Redis と PostgreSQL の両方を先に起動してください。"
+      else
+        s
+      end
+    end
+    pipeline = Ljack::Pipeline.new(Ljack::Config.new, rewriter: reordering_rewriter)
+
+    assert_equal(
+      "Rails 8.1 を動かすには、(8.0 と同じく) Ruby 3.2.0 以上が必要です。",
+      pipeline.transform("Rails 8.1 には Ruby 3.2.0 以上が必要です(8.0 と同じ)。")
+    )
+    assert_equal(
+      "Redis と PostgreSQL の両方を先に起動してください。",
+      pipeline.transform("PostgreSQL と Redis の両方を先に起動してください。")
+    )
+  end
+
   def test_guards_fall_back_to_original_when_model_corrupts_output
     corrupting_rewriter = lambda do |s|
       case s
@@ -95,6 +159,7 @@ class PipelineTest < Minitest::Test
       when /保存できません/ then "この設定は保存できます。"
       when /Docker/ then "Devckerを使えます。"
       when /CSS/ then "CSSSはWebページの言語です。"
+      when /種類です/ then "たとえば such なものがあります。"
       when /__LJACK_PH_0__/ then "壊れた __LAAAK_PH_0__"
       when /聞いてください/ then "特定の書き方やプロパティについて知りたいことがあることがあります。"
       when /問題ありませんか/ then "この設定は問題ないです。"
@@ -108,6 +173,7 @@ class PipelineTest < Minitest::Test
     assert_equal "この設定は保存できません。", pipeline.transform("この設定は保存できません。")
     assert_equal "Dockerを使えます。", pipeline.transform("Dockerを使えます。")
     assert_equal "CSSはWebページの言語です。", pipeline.transform("CSSはWebページの言語です。")
+    assert_equal "たとえば次のような種類です。", pipeline.transform("たとえば次のような種類です。")
     assert_equal "正しい `foo` です。", pipeline.transform("正しい `foo` です。")
     assert_equal(
       "特定の書き方やプロパティについて知りたいことがあれば聞いてください。",

@@ -1,10 +1,8 @@
 # frozen_string_literal: true
 
 require "optparse"
-require "json"
-require "etc"
 require_relative "config"
-require_relative "model_store"
+require_relative "llm/server_manager"
 require_relative "pipeline"
 require_relative "proxy/server"
 
@@ -26,10 +24,8 @@ module Ljack
         run_serve(@argv)
       when "transform"
         run_transform(@argv)
-      when "download-model"
-        run_download_model(@argv)
-      when "inspect-model"
-        run_inspect_model(@argv)
+      when "setup"
+        run_setup(@argv)
       when "-v", "--version", "version"
         puts "ljack #{Ljack::VERSION} (Ruby #{RUBY_VERSION})"
       when "-h", "--help", nil
@@ -44,66 +40,72 @@ module Ljack
 
     def run_serve(args)
       config = parse_common_options(args, banner: "Usage: ljack serve [options]")
-      require_model!(config)
-
-      pipeline = Ljack::Pipeline.new(config)
-      server = Ljack::Proxy::Server.new(config: config, pipeline: pipeline)
-
-      $stderr.puts <<~BANNER
-        [ljack] Starting async SSE reverse proxy (Ruby #{RUBY_VERSION})
-          listen:   #{config.listen_url}
-          upstream: #{config.upstream_url}
-          model:    #{config.model_dir} (#{pipeline.onnx_worker.seq2seq.mode})
-          threads:  #{config.onnx_intra_op_threads}
-
-        Run Claude Code through ljack:
-          ANTHROPIC_BASE_URL=#{config.listen_url} claude
-      BANNER
-
-      Signal.trap("INT") do
-        raise Interrupt
-      end
+      server_manager = nil
 
       begin
+        llm_label = prepare_llm_backend!(config) do |mgr|
+          server_manager = mgr
+        end
+
+        pipeline = Ljack::Pipeline.new(config)
+        pipeline.warmup
+        server = Ljack::Proxy::Server.new(config: config, pipeline: pipeline)
+
+        $stderr.puts <<~BANNER
+          [ljack] Starting async SSE reverse proxy (Ruby #{RUBY_VERSION})
+            listen:   #{config.listen_url}
+            upstream: #{config.upstream_url}
+            llm:      #{config.llm_url} (#{llm_label})
+
+          Run Claude Code through ljack:
+            ANTHROPIC_BASE_URL=#{config.listen_url} claude
+        BANNER
+
+        Signal.trap("INT") { raise Interrupt }
+        Signal.trap("TERM") { raise Interrupt }
+
         server.run
       rescue Interrupt
         $stderr.puts "\n[ljack] Shutting down..."
+      rescue Ljack::Error => e
+        $stderr.puts e.message
+        exit 1
       ensure
-        pipeline.shutdown
+        pipeline&.shutdown
+        server_manager&.stop
       end
     end
 
     def run_transform(args)
       config = parse_common_options(args, banner: "Usage: ljack transform [options] [TEXT]")
-      require_model!(config)
       text = args.empty? ? $stdin.read : args.join(" ")
+      server_manager = nil
 
-      pipeline = Ljack::Pipeline.new(config)
       begin
+        prepare_llm_backend!(config) do |mgr|
+          server_manager = mgr
+        end
+
+        pipeline = Ljack::Pipeline.new(config)
         t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
         out = pipeline.transform(text)
         dt_ms = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0) * 1000.0).round(2)
         puts out
         $stderr.puts "[ljack] transformed in #{dt_ms} ms"
+      rescue Ljack::Error => e
+        $stderr.puts e.message
+        exit 1
       ensure
-        pipeline.shutdown
+        pipeline&.shutdown
+        server_manager&.stop
       end
     end
 
-    def run_download_model(args)
-      github_repo = nil
-      tag = nil
-      asset = Ljack::ModelStore::DEFAULT_ASSET_NAME
-      dest_dir = Ljack::ModelStore.default_model_dir
-      expected_sha256 = nil
-
+    def run_setup(args)
+      force = false
       parser = OptionParser.new do |o|
-        o.banner = "Usage: ljack download-model [URL] [options]"
-        o.on("--github OWNER/REPO", "Download release asset from GitHub Releases (e.g. kyuuri1791/ljack)") { |v| github_repo = v }
-        o.on("--tag TAG", "Release tag (default: latest release)") { |v| tag = v }
-        o.on("--asset NAME", "Release asset filename (default: #{Ljack::ModelStore::DEFAULT_ASSET_NAME})") { |v| asset = v }
-        o.on("--dest DIR", "Destination directory (default: #{dest_dir})") { |v| dest_dir = v }
-        o.on("--sha256 HEX", "Expected SHA-256 hex digest (auto-checks <url>.sha256 if omitted)") { |v| expected_sha256 = v }
+        o.banner = "Usage: ljack setup [options]"
+        o.on("--force", "Re-download prebuilt llama-server even if already installed") { force = true }
         o.on("-h", "--help", "Show help") do
           puts o
           exit 0
@@ -111,37 +113,56 @@ module Ljack
       end
       parser.parse!(args)
 
-      url =
-        if github_repo
-          Ljack::ModelStore.github_release_url(github_repo, tag: tag, asset: asset)
-        else
-          args.first
-        end
-
-      unless url && !url.empty?
-        $stderr.puts "Provide a .tar.gz URL or --github OWNER/REPO\n\n#{parser}"
-        exit 1
+      existing = Ljack::Llm::ServerManager.find_binary
+      if existing && !force
+        puts "[ljack] llama-server is already available: #{existing}"
+        spec = Ljack::Llm::ServerManager.resolve_model_spec("auto")
+        puts "[ljack] Auto-selected default model for this machine: #{spec.label}"
+        puts "Ready! Start proxy with:"
+        puts "  ljack serve --log-rewrites"
+        return
       end
 
-      installed = Ljack::ModelStore.download_and_extract(
-        url,
-        dest_dir: dest_dir,
-        expected_sha256: expected_sha256
-      )
-      puts "Ready! Start proxy with:"
-      puts "  ljack serve --log-rewrites"
-      puts "(auto-detected model: #{installed})"
+      if Ljack::Llm::ServerManager.macos?
+        puts <<~MSG
+          [ljack] On macOS (Apple Silicon M2+), install llama.cpp with Homebrew:
+            brew install llama.cpp
+
+          Then start ljack (downloads the GGUF model automatically on first run):
+            ljack serve --log-rewrites
+        MSG
+      elsif Ljack::Llm::ServerManager.linux? && RUBY_PLATFORM.include?("x86_64")
+        vram = Ljack::Llm::ServerManager.detect_nvidia_vram_mib
+        unless vram
+          $stderr.puts "[ljack] Warning: NVIDIA GPU was not detected via nvidia-smi."
+        end
+        installed = Ljack::Llm::ServerManager.install_cuda_binary!
+        spec = Ljack::Llm::ServerManager.resolve_model_spec("auto")
+        puts "Ready! Installed: #{installed}"
+        puts "Auto-selected model: #{spec.label}"
+        puts "Start proxy with:"
+        puts "  ljack serve --log-rewrites"
+      else
+        $stderr.puts Ljack::Llm::ServerManager.missing_binary_message
+        exit 1
+      end
+    rescue Ljack::Error => e
+      $stderr.puts e.message
+      exit 1
     end
 
-    def run_inspect_model(args)
-      dir = args.first || Ljack::ModelStore.resolve_default_model_dir
-      unless dir && Dir.exist?(dir)
-        $stderr.puts "Usage: ljack inspect-model MODEL_DIR"
-        exit 1
+    def prepare_llm_backend!(config)
+      if config.llm_url && !config.llm_url.strip.empty?
+        config.llm_model = "local" if config.llm_model == "auto"
+        return "external, model=#{config.llm_model}"
       end
 
-      model = Ljack::Onnx::Seq2Seq.new(dir)
-      puts JSON.pretty_generate(model.inspect_model)
+      manager = Ljack::Llm::ServerManager.new(config)
+      yield manager
+      config.llm_url = manager.start
+      config.no_think = manager.model_spec.no_think if config.no_think.nil?
+      config.llm_model = manager.model_spec.key
+      "managed llama-server, #{manager.model_spec.label}"
     end
 
     def parse_common_options(args, banner:)
@@ -151,11 +172,17 @@ module Ljack
         o.banner = banner
         o.on("--listen URL", "Proxy listen URL (default: #{Config::DEFAULT_LISTEN_URL})") { |v| opts[:listen_url] = v }
         o.on("--upstream URL", "Upstream API URL (default: #{Config::DEFAULT_UPSTREAM_URL})") { |v| opts[:upstream_url] = v }
-        o.on("--model DIR", "ONNX Seq2Seq model directory (auto-detected if cached)") { |v| opts[:model_dir] = v }
-        o.on("--max-new-tokens N", Integer, "Max new tokens for ONNX Seq2Seq decoding (default: 128)") { |v| opts[:max_new_tokens] = v }
-        o.on("--repetition-penalty F", Float, "Repetition penalty for ONNX decoding (default: 1.0)") { |v| opts[:repetition_penalty] = v }
-        o.on("--min-margin F", Float, "Minimum log-prob margin over copying original text (default: 1.2)") { |v| opts[:min_copy_margin] = v }
-        o.on("--onnx-threads N", Integer, "ONNX Runtime intra-op CPU threads (default: auto up to 4)") { |v| opts[:onnx_intra_op_threads] = v }
+        o.on("--llm-url URL", "External OpenAI-compatible local LLM URL (e.g. http://127.0.0.1:8080/v1)") { |v| opts[:llm_url] = v }
+        o.on("--model MODEL", "Model preset (auto|4b|8b), HF repo (owner/repo:Q4_K_M), or local .gguf path (default: auto)") { |v| opts[:llm_model] = v }
+        o.on("--max-tokens N", Integer, "Max tokens per rewritten sentence (default: #{Config::DEFAULT_MAX_TOKENS})") { |v| opts[:max_tokens] = v }
+        o.on("--llm-timeout SEC", Float, "Timeout in seconds for local LLM requests (default: #{Config::DEFAULT_LLM_TIMEOUT})") { |v| opts[:llm_timeout] = v }
+        o.on("--system-prompt FILE", "Path to custom system prompt text file") do |path|
+          opts[:system_prompt] = File.read(path, encoding: "UTF-8")
+        end
+        o.on("--[no-]think", "Enable/disable thinking tokens (default: auto per model)") { |v| opts[:no_think] = !v }
+        o.on("--llama-server PATH", "Path to llama-server binary (auto-detected by default)") { |v| opts[:llama_server_bin] = v }
+        o.on("--llama-port PORT", Integer, "Port for managed llama-server (default: auto free port)") { |v| opts[:llama_port] = v }
+        o.on("--[no-]spec", "Enable/disable ngram-simple speculative decoding on managed llama-server (default: true)") { |v| opts[:speculative_decoding] = v }
         o.on("--log-rewrites", "Log rewritten segments to stderr") { opts[:log_rewrites] = true }
         o.on("-h", "--help", "Show help") do
           puts o
@@ -164,32 +191,17 @@ module Ljack
       end
       parser.parse!(args)
 
-      opts[:model_dir] ||= Ljack::ModelStore.resolve_default_model_dir
-      opts[:onnx_intra_op_threads] ||= [[Etc.nprocessors / 2, 1].max, 4].min
-
       Config.new(**opts)
-    end
-
-    def require_model!(config)
-      return if config.model_dir && Ljack::ModelStore.valid_model_dir?(config.model_dir)
-
-      $stderr.puts <<~MSG
-        [ljack] No valid ONNX model found#{config.model_dir ? " at #{config.model_dir}" : ""}.
-          Download prebuilt model: ljack download-model --github kyuuri1791/ljack
-          Or specify a directory:  ljack serve --model /path/to/onnx_dir
-      MSG
-      exit 1
     end
 
     def help_text
       <<~HELP
-        ljack #{Ljack::VERSION} - Async SSE reverse proxy with Pure Ruby ONNX Seq2Seq loop
+        ljack #{Ljack::VERSION} - Local async SSE reverse proxy for naturalizing Japanese via local LLM
 
         Commands:
-          ljack serve [options]          Start local SSE reverse proxy (use with ANTHROPIC_BASE_URL)
+          ljack serve [options]          Start local SSE reverse proxy (auto-starts llama-server unless --llm-url is set)
           ljack transform [options] TEXT Transform a single text string (or stdin)
-          ljack download-model [options] Download & cache a prebuilt ONNX model .tar.gz (GitHub Releases / URL)
-          ljack inspect-model [DIR]      Inspect ONNX encoder/decoder tensor names and KV-cache mode
+          ljack setup [options]          Check or install llama-server (auto-installs CUDA build on Linux x64)
           ljack version                  Print version
       HELP
     end
