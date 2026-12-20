@@ -16,10 +16,10 @@ bundle install
 bundle exec rake install
 
 # （または GitHub Releases の .gem からインストール）
-# curl -LO https://github.com/kyuuri1791/ljack/releases/latest/download/ljack-0.6.3.gem
-# gem install ./ljack-0.6.3.gem
+# curl -LO https://github.com/kyuuri1791/ljack/releases/latest/download/ljack-0.6.4.gem
+# gem install ./ljack-0.6.4.gem
 
-# 2. 学習済み ONNX モデルを取得（~/.cache/ljack/models/ljack-t5-small-onnx へ展開）
+# 2. 学習済み ONNX モデルを取得（~/.cache/ljack/models/ljack-t5-base-onnx へ展開）
 ljack download-model --github kyuuri1791/ljack
 
 # 3. プロキシ起動
@@ -64,27 +64,30 @@ bundle exec rake test
 
 ### 1. 専用日本語 T5 モデルを学習して ONNX 化する
 
-`retrieva-jp/t5-small-long`（77M）をベースに、技術日本語・Markdown 構造・専門用語を維持しつつ Claude 特有の翻訳調を直す専用モデルを CPU（AVX-512 BF16）で学習・量子化 ONNX 化できます。
+`retrieva-jp/t5-base-long`（247M）をベースに、技術日本語・Markdown 構造・専門用語を維持しつつ Claude 特有の翻訳調を直す専用モデルを CPU（AVX-512 BF16）で学習・量子化 ONNX 化できます。
 
 ```bash
 # データセット生成（翻訳調リライト + 無改変維持ペア）
 .venv/bin/python scripts/build_dataset.py
 
-# CPU ファインチューニング（約6分）
+# CPU ファインチューニング
 .venv/bin/python scripts/train_naturalizer.py \
-  --base-model retrieva-jp/t5-small-long \
-  --output ./models/ljack-t5-small-pt \
-  --epochs 4
+  --base-model retrieva-jp/t5-base-long \
+  --output ./models/ljack-t5-base-pt \
+  --epochs 2 \
+  --batch-size 4 \
+  --grad-accum 8 \
+  --grad-checkpoint
 
 # KV-cache 対応 ONNX エクスポート + INT8 量子化
 .venv/bin/python scripts/export_t5_onnx.py \
-  --model ./models/ljack-t5-small-pt \
-  --output ./models/ljack-t5-small-onnx \
+  --model ./models/ljack-t5-base-pt \
+  --output ./models/ljack-t5-base-onnx \
   --quantize
 
 # プロキシ起動
 bundle exec exe/ljack serve \
-  --model ./models/ljack-t5-small-onnx \
+  --model ./models/ljack-t5-base-onnx \
   --onnx-threads 4 \
   --log-rewrites
 ```

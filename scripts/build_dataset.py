@@ -8,6 +8,7 @@ Outputs:
   - data/val.jsonl
 """
 
+import argparse
 import json
 import random
 import re
@@ -171,6 +172,28 @@ CURATED_REWRITES = [
     ("ちなみに、MySQLでもエラーにならなかったのは、暗黙の型変換が働いたからです。", "ちなみに、MySQLでもエラーになりませんでしたが、これは暗黙の型変換が働いたためです。"),
     ("PostgreSQLでのみ失敗したのは、厳密な型チェックが行われたからです。", "PostgreSQLでのみ失敗しましたが、これは厳密な型チェックが行われたためです。"),
     ("同じ入力でも結果が変わったのは、乱数シードを固定していなかったからです。", "同じ入力でも結果が変わりましたが、これは乱数シードを固定していなかったためです。"),
+    # --- 無生物主語＋受け付けない系の語順直訳 ---
+    ("この構文は、パーサーがそもそも受け付けません。", "パーサーが、そもそもこの構文を受け付けません。"),
+    ("そのオプションは、CLIがそもそも受け付けません。", "CLIが、そもそもそのオプションを受け付けません。"),
+    ("ネストした配列は、このAPIがそもそも受け付けません。", "このAPIが、そもそもネストした配列を受け付けません。"),
+    ("null を含む入力は、バリデータがそもそも受け付けません。", "バリデータが、そもそも null を含む入力を受け付けません。"),
+    ("記号から始まる識別子は、コンパイラがそもそも受け付けません。", "コンパイラが、そもそも記号から始まる識別子を受け付けません。"),
+    ("このような指定方法は、SQLの構文がそもそも受け付けません。", "SQLの構文が、そもそもこのような指定方法を受け付けません。"),
+    ("相対パスでの記述は、この設定ファイルがそもそも受け付けません。", "この設定ファイルが、そもそも相対パスでの記述を受け付けません。"),
+    ("空文字のキーは、JSONスキーマがそもそも受け付けません。", "JSONスキーマが、そもそも空文字のキーを受け付けません。"),
+    # --- "The biggest difference is the way ..." 直訳 (〜の違いは、〜する方法です。) ---
+    ("いちばん大きな違いは、メモリを管理する方法です。", "メモリをどう管理するかが、いちばん大きな違いになります。"),
+    ("いちばん大きな違いは、エラーを処理する方法です。", "エラーをどう処理するかが、いちばん大きな違いになります。"),
+    ("いちばん大きな違いは、状態を保持する方法です。", "状態をどう保持するかが、いちばん大きな違いになります。"),
+    ("いちばん大きな違いは、イベントを配信する方法です。", "イベントをどう配信するかが、いちばん大きな違いになります。"),
+    ("最大の違いは、依存関係を解決する方法です。", "依存関係をどう解決するかが、最大の違いになります。"),
+    ("最大の違いは、キャッシュを無効化する方法です。", "キャッシュをどう無効化するかが、最大の違いになります。"),
+    ("最大の違いは、スレッドを切り替える方法です。", "スレッドをどう切り替えるかが、最大の違いになります。"),
+    ("大きな違いは、設定を読み込む方法です。", "設定をどう読み込むかが、大きな違いになります。"),
+    ("大きな違いは、データを永続化する方法です。", "データをどう永続化するかが、大きな違いになります。"),
+    ("主な違いは、クエリを実行する方法です。", "クエリをどう実行するかが、主な違いになります。"),
+    ("一番の違いは、接続をプールする方法です。", "接続をどうプールするかが、一番の違いになります。"),
+    ("いちばん大きな違いは、ファイルを非同期に読み込む方法です。", "ファイルを非同期にどう読み込むかが、いちばん大きな違いになります。"),
     # --- v2 から引き継ぐ翻訳調構文 ---
     ("重要な点として、この機能を使用することによって作業効率を大幅に向上させることができます。", "この機能を使うことで、作業効率を大きく上げられます。"),
     ("Dockerコンテナを使用することによって、開発環境と本番環境の差異を最小限に抑えることができます。", "Dockerコンテナを使うと、開発環境と本番環境の差を小さく抑えられます。"),
@@ -346,10 +369,23 @@ def inject_filler_only(clean_sentence: str, rng: random.Random) -> str | None:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Build training dataset for ljack T5 naturalizer")
+    parser.add_argument("--out-dir", default=None, help="Output directory for train.jsonl / val.jsonl")
+    parser.add_argument("--user-sentences", default=None, help="Optional JSON list of user-authored Japanese sentences")
+    parser.add_argument("--max-dolly-identity", type=int, default=5200, help="Max Dolly identity sentences")
+    args = parser.parse_args()
+
     rng = random.Random(2026)
     root = Path(__file__).resolve().parent.parent
-    out_dir = root / "data"
+    out_dir = Path(args.out_dir).resolve() if args.out_dir else (root / "data")
     out_dir.mkdir(parents=True, exist_ok=True)
+
+    user_sentences = []
+    if args.user_sentences and Path(args.user_sentences).exists():
+        user_sentences = json.loads(Path(args.user_sentences).read_text(encoding="utf-8"))
+        user_sentences = [s for s in user_sentences if not TRANSLATIONESE_MARKER_RE.search(s)]
+        rng.shuffle(user_sentences)
+        print(f"[dataset] Loaded {len(user_sentences)} clean user-authored style sentences")
 
     dolly_sentences = load_dolly_sentences()
     print(f"[dataset] Loaded {len(dolly_sentences)} unique real Japanese sentences from Dolly-15k-ja")
@@ -364,7 +400,7 @@ def main() -> None:
         if noisy:
             lexicon_pairs.append((noisy, s))
             used.add(s)
-            if len(lexicon_pairs) >= 1200:
+            if len(lexicon_pairs) >= 600:
                 break
 
     structural_pairs = []
@@ -375,7 +411,7 @@ def main() -> None:
         if noisy:
             structural_pairs.append((noisy, s))
             used.add(s)
-            if len(structural_pairs) >= 900:
+            if len(structural_pairs) >= 700:
                 break
 
     filler_pairs = []
@@ -386,12 +422,22 @@ def main() -> None:
         if noisy:
             filler_pairs.append((noisy, s))
             used.add(s)
-            if len(filler_pairs) >= 300:
+            if len(filler_pairs) >= 200:
                 break
+
+    # Also build denoising pairs directly from user-authored sentences
+    user_val_n = min(13, len(user_sentences) // 8)
+    user_val = user_sentences[:user_val_n]
+    user_train = user_sentences[user_val_n:]
+    user_denoise = []
+    for s in user_train:
+        noisy = inject_structural_translationese(s, rng) or inject_lexicon_claudeism(s, rng) or inject_filler_only(s, rng)
+        if noisy:
+            user_denoise.append((noisy, s))
 
     print(
         f"[dataset] Denoising pairs: lexicon={len(lexicon_pairs)}, "
-        f"structural={len(structural_pairs)}, filler_only={len(filler_pairs)}"
+        f"structural={len(structural_pairs)}, filler_only={len(filler_pairs)}, user_denoise={len(user_denoise)}"
     )
 
     legit_han = [
@@ -419,34 +465,44 @@ def main() -> None:
             if added >= limit:
                 break
 
-    add_bucket(legit_han, 400)
-    add_bucket(legit_shizuka, 150)
-    add_bucket(requests, 750)
-    add_bucket(questions, 750)
-    add_bucket(conditionals, 600)
-    add_bucket(negations, 700)
-    add_bucket(ascii_tech, 750)
-    add_bucket(clean_pool, 5200 - len(identity_pairs))
+    scale = args.max_dolly_identity / 5200.0
+    add_bucket(legit_han, max(50, int(400 * scale)))
+    add_bucket(legit_shizuka, max(30, int(150 * scale)))
+    add_bucket(requests, max(150, int(750 * scale)))
+    add_bucket(questions, max(150, int(750 * scale)))
+    add_bucket(conditionals, max(120, int(600 * scale)))
+    add_bucket(negations, max(150, int(700 * scale)))
+    add_bucket(ascii_tech, max(150, int(750 * scale)))
+    add_bucket(clean_pool, max(0, args.max_dolly_identity - len(identity_pairs)))
 
     all_denoise = lexicon_pairs + structural_pairs + filler_pairs
     rng.shuffle(all_denoise)
     rng.shuffle(identity_pairs)
 
-    val_denoise = all_denoise[:160]
-    train_denoise = all_denoise[160:]
+    val_denoise = all_denoise[:120]
+    train_denoise = all_denoise[120:]
 
-    val_identity = identity_pairs[:200]
-    train_identity = identity_pairs[200:]
+    val_identity = identity_pairs[:180]
+    train_identity = identity_pairs[180:]
 
     curated_rewrites = CURATED_REWRITES.copy()
     contrastive_keep = [(s, s) for s in CONTRASTIVE_KEEP]
     rng.shuffle(curated_rewrites)
     val_curated_r = curated_rewrites[:10]
-    train_curated_r = curated_rewrites[10:] * 10
-    train_contrastive = contrastive_keep * 8
+    train_curated_r = curated_rewrites[10:] * 5
+    train_contrastive = contrastive_keep * 5
+    train_user_id = [(s, s) for s in user_train] * 4
+    train_user_dn = user_denoise * 3
 
-    val_pairs = val_denoise + val_identity + val_curated_r + contrastive_keep[:6]
-    train_pairs = train_denoise + train_identity + train_curated_r + train_contrastive
+    val_pairs = val_denoise + val_identity + val_curated_r + contrastive_keep[:6] + [(s, s) for s in user_val]
+    train_pairs = (
+        train_denoise
+        + train_identity
+        + train_curated_r
+        + train_contrastive
+        + train_user_id
+        + train_user_dn
+    )
 
     rng.shuffle(train_pairs)
     rng.shuffle(val_pairs)

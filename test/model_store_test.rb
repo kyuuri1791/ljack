@@ -8,7 +8,7 @@ require "rubygems/package"
 require "zlib"
 
 class ModelStoreTest < Minitest::Test
-  def create_tar_gz_from_dir(src_dir, archive_path, top_dir: "ljack-t5-small-onnx")
+  def create_tar_gz_from_dir(src_dir, archive_path, top_dir: "ljack-t5-base-onnx")
     File.open(archive_path, "wb") do |file|
       Zlib::GzipWriter.wrap(file) do |gz|
         Gem::Package::TarWriter.new(gz) do |tar|
@@ -28,7 +28,7 @@ class ModelStoreTest < Minitest::Test
 
   def test_github_release_url_helpers
     assert_equal(
-      "https://github.com/kyuuril/ljack/releases/latest/download/ljack-t5-small-onnx.tar.gz",
+      "https://github.com/kyuuril/ljack/releases/latest/download/ljack-t5-base-onnx.tar.gz",
       Ljack::ModelStore.github_release_url("kyuuril/ljack")
     )
     assert_equal(

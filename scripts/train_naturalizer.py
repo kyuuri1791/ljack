@@ -26,8 +26,9 @@ PROBE_SENTENCES = [
     "夜のオフィスはとても静かです。",
     "お待たせしました。",
     "データが消えるので、2.7 以前より悪化しています。",
-    # Must rewrite cleft-sentence ("The reason A is because B") on completely UNSEEN input!
+    # Must rewrite cleft-sentence ("The reason A is because B") & inanimate subject on completely UNSEEN input!
     "なお、true/false の定義でも 2.6.1 と 2.7.0 で正常に動いたのは、試した環境が SQLite だったからです。",
+    "D[f](a) という書き方は、Ruby の文法がそもそも受け付けません。",
     "本番でタイムアウトが発生したのは、クエリにインデックスがなかったからです。",
     "設定が反映されないのは、キャッシュが古いからです。",
     # Must keep all v3 Claude-ism rewrites working
@@ -155,6 +156,7 @@ def main() -> None:
     parser.add_argument("--lr", type=float, default=2e-4)
     parser.add_argument("--max-len", type=int, default=128)
     parser.add_argument("--threads", type=int, default=8)
+    parser.add_argument("--grad-checkpoint", action="store_true", help="Enable gradient checkpointing to cut RAM usage")
     parser.add_argument("--no-bf16", action="store_true")
     args = parser.parse_args()
 
@@ -165,11 +167,14 @@ def main() -> None:
     out_dir = Path(args.output).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    print(f"[train] Base model: {args.base_model} | bf16={use_bf16} | threads={args.threads} | lr={args.lr}")
+    print(f"[train] Base model: {args.base_model} | bf16={use_bf16} | threads={args.threads} | lr={args.lr} | grad_ckpt={args.grad_checkpoint}")
     tokenizer = AutoTokenizer.from_pretrained(args.base_model, use_fast=False)
     model = AutoModelForSeq2SeqLM.from_pretrained(args.base_model)
+    if args.grad_checkpoint:
+        model.config.use_cache = False
+        model.gradient_checkpointing_enable()
     param_m = sum(p.numel() for p in model.parameters()) / 1e6
-    print(f"[train] Model params: {param_m:.1f}M")
+    print(f"[train] Model params: {param_m:.1f}M", flush=True)
 
     train_ds = PairDataset(Path(args.train))
     val_ds = PairDataset(Path(args.val))
@@ -231,7 +236,10 @@ def main() -> None:
 
         if val_loss < best_val_loss:
             best_val_loss = val_loss
+            prev_use_cache = model.config.use_cache
+            model.config.use_cache = True
             model.save_pretrained(out_dir)
+            model.config.use_cache = prev_use_cache
             tokenizer.save_pretrained(out_dir)
             print(f"[train] Saved new best checkpoint (val_loss={val_loss:.4f}) -> {out_dir}", flush=True)
 

@@ -11,8 +11,8 @@ module Ljack
   # Manages local ONNX model cache (~/.cache/ljack/models/...) and Pure Ruby
   # HTTP(S) .tar.gz download + extraction (supporting GitHub Releases redirects).
   module ModelStore
-    DEFAULT_MODEL_NAME = "ljack-t5-small-onnx"
-    DEFAULT_ASSET_NAME = "ljack-t5-small-onnx.tar.gz"
+    DEFAULT_MODEL_NAME = "ljack-t5-base-onnx"
+    DEFAULT_ASSET_NAME = "ljack-t5-base-onnx.tar.gz"
     MAX_REDIRECTS = 10
 
     module_function
@@ -30,8 +30,8 @@ module Ljack
     # Auto-detect an installed ONNX model directory if the user didn't pass --model.
     # Search order:
     #   1. ENV["LJACK_MODEL_DIR"]
-    #   2. ./models/ljack-t5-small-onnx (repo-local)
-    #   3. ~/.cache/ljack/models/ljack-t5-small-onnx (global cache)
+    #   2. ./models/ljack-t5-base-onnx (repo-local)
+    #   3. ~/.cache/ljack/models/ljack-t5-base-onnx (global cache)
     def resolve_default_model_dir
       candidates = [
         ENV["LJACK_MODEL_DIR"],
