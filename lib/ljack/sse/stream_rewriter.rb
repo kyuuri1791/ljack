@@ -2,6 +2,7 @@
 
 require "json"
 require_relative "parser"
+require_relative "../text/masker"
 
 module Ljack
   module Sse
@@ -158,12 +159,12 @@ module Ljack
             @line_phase = :fence_chars
             return output
           elsif ch == "|"
-            # Markdown table row: bypass transformer until end of line
+            # Markdown table row: bypass LLM transformer, strip bold emphasis per line
             output << flush_prose_buffer!(index)
-            prefix = "#{@pending_indent}#{ch}"
+            @table_buf << @pending_indent << ch
             @pending_indent.clear
             @line_phase = :table_row
-            return output + emit_text_delta(index, prefix)
+            return output
           else
             # Normal prose line start
             @buffer << @pending_indent
@@ -173,10 +174,14 @@ module Ljack
           end
         end
 
-        # State 1b: Inside a Markdown table row (passthrough verbatim until newline)
+        # State 1b: Inside a Markdown table row (buffer line to strip bold safely without LLM)
         if @line_phase == :table_row
-          @line_phase = :indent if ch == "\n"
-          return emit_text_delta(index, ch)
+          @table_buf << ch
+          if ch == "\n"
+            @line_phase = :indent
+            return flush_table_buffer!(index)
+          end
+          return output
         end
 
         # State 2: Collecting consecutive fence characters (` or ~)
@@ -347,8 +352,17 @@ module Ljack
           end
         end
 
+        output << flush_table_buffer!(index) unless @table_buf.empty?
         output << flush_prose_buffer!(index) unless @buffer.empty?
         output
+      end
+
+      def flush_table_buffer!(index)
+        return "" if @table_buf.empty?
+
+        line = @table_buf.dup
+        @table_buf.clear
+        emit_text_delta(index, Text::Masker.strip_bold(line))
       end
 
       def flush_prose_buffer!(index)
@@ -410,6 +424,7 @@ module Ljack
 
       def reset_text_state!
         @buffer = +""
+        @table_buf = +""
         @in_code_fence = false
         @fence_char = nil
         @fence_len = 0

@@ -94,19 +94,23 @@ class PipelineTest < Minitest::Test
     pipeline = Ljack::Pipeline.new(Ljack::Config.new, rewriter: ->(s) { calls << s; "MUTATED" })
 
     english_lines = [
-      '- **2.7.0**: "Define `Type#cast` instead of deserialize to fix serialization issue."',
+      '- 2.7.0: "Define `Type#cast` instead of deserialize to fix serialization issue."',
       "- [enumerize CHANGELOG](https://github.com/brainspec/enumerize/blob/master/CHANGELOG.md)",
       "Only `日本語` inside inline code"
     ]
     english_lines.each do |line|
       assert_equal line, pipeline.transform(line)
     end
+    assert_equal(
+      '- 2.7.0: "Define `Type#cast` instead of deserialize to fix serialization issue."',
+      pipeline.transform('- **2.7.0**: "Define `Type#cast` instead of deserialize to fix serialization issue."')
+    )
     assert_empty calls, "Lines without Japanese prose must bypass the rewriter"
 
     corrupting = lambda do |s|
       case s
       when /公式ドキュメント/ then "[[公式ドキュメント](__LJACK_PH_0__) を確認できます。"
-      when /強調/ then '**強調*を確認できます。'
+      when /強調/ then '**強調**を確認できます。'
       when /引用/ then '"引用テキスト""を確認します。'
       else s
       end
@@ -115,8 +119,28 @@ class PipelineTest < Minitest::Test
 
     link_line = "- [公式ドキュメント](https://example.com) を確認することができます。"
     assert_equal link_line, guarded.transform(link_line)
-    assert_equal "**強調**を確認できます。", guarded.transform("**強調**を確認できます。")
+    assert_equal "強調を確認できます。", guarded.transform("強調を確認できます。")
     assert_equal '"引用テキスト"を確認します。', guarded.transform('"引用テキスト"を確認します。')
+  end
+
+  def test_strips_bold_across_prose_headings_tables_and_preserves_code
+    calls = []
+    stub_rewriter = lambda do |s|
+      calls << s
+      s.sub("することができます", "できます")
+    end
+    pipeline = Ljack::Pipeline.new(Ljack::Config.new, rewriter: stub_rewriter)
+
+    assert_equal "スレッドセーフに設定できます。", pipeline.transform("**スレッドセーフ**に設定することができます。")
+    assert_equal "## 重要な注意点", pipeline.transform("## **重要な注意点**")
+    assert_equal "注意点:", pipeline.transform("**注意点**:")
+    assert_equal "| 項目 | `**kwargs` | 説明 |", pipeline.transform("| **項目** | `**kwargs` | **説明** |")
+    assert_equal "Python の `**kwargs` や `bundle update` を使います。", pipeline.transform("Python の `**kwargs` や **`bundle update`** を使います。")
+    assert_equal "計算式は a ** b ** c のようになります。", pipeline.transform("計算式は a ** b ** c のようになります。")
+    assert_equal "***", pipeline.transform("***")
+    # Headings, short lines, tables, and horizontal rules must not hit the LLM rewriter
+    assert_equal 3, calls.length
+    assert_equal "スレッドセーフに設定することができます。", calls[0]
   end
 
   def test_skips_short_greetings_below_min_length

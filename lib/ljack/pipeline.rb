@@ -40,9 +40,10 @@ module Ljack
 
     def transform(text)
       return text if text.nil? || text.strip.empty?
-      return text if structural_markdown_line?(text)
+      return text if horizontal_rule?(text)
+      return Text::Masker.strip_bold(text) if table_row?(text)
 
-      # Preserve Markdown structural prefixes (headings, bullets, blockquotes) verbatim
+      # Preserve Markdown structural prefixes (headings, bullets, blockquotes, continuation indents) verbatim
       md_prefix = ""
       body = text
       if text =~ MARKDOWN_PREFIX_RE
@@ -51,14 +52,18 @@ module Ljack
         return text if body.strip.empty?
       end
 
-      return text if md_prefix.match?(HEADING_PREFIX_RE)
-      return text if body.strip.length < MIN_PROSE_CHARS
+      if md_prefix.match?(HEADING_PREFIX_RE) || body.strip.length < MIN_PROSE_CHARS
+        return "#{md_prefix}#{Text::Masker.strip_bold(body)}"
+      end
 
-      # Stage 1: Mask inline code / URLs
+      # Stage 1: Mask inline code / URLs and strip Markdown bold emphasis (**...**)
       masked, placeholders = Text::Masker.mask(body)
+      masked = Text::Masker.strip_bold_masked(masked)
 
-      # Skip non-Japanese prose (e.g., English changelogs, bare Markdown links) completely
-      return text unless strip_placeholders(masked, placeholders).match?(JAPANESE_CHAR_RE)
+      # Skip non-Japanese prose (e.g., English changelogs, bare Markdown links) for LLM
+      unless strip_placeholders(masked, placeholders).match?(JAPANESE_CHAR_RE)
+        return "#{md_prefix}#{Text::Masker.unmask(masked, placeholders)}"
+      end
 
       # Stage 2: Rewrite masked prose with the local LLM (or injected rewriter)
       candidate = generate_candidate(masked)
@@ -85,13 +90,13 @@ module Ljack
 
     private
 
-    def structural_markdown_line?(text)
-      stripped = text.strip
-      return true if stripped.match?(HORIZONTAL_RULE_RE)
-      return true if stripped.match?(TABLE_ROW_RE)
-      return true if stripped.count("|") >= 2
+    def horizontal_rule?(text)
+      text.strip.match?(HORIZONTAL_RULE_RE)
+    end
 
-      false
+    def table_row?(text)
+      stripped = text.strip
+      stripped.match?(TABLE_ROW_RE) || stripped.count("|") >= 2
     end
 
     def generate_candidate(masked)

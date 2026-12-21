@@ -161,4 +161,31 @@ class SseStreamRewriterTest < Minitest::Test
     assert_includes text, "| CSS | 見た目 | 「見出しは赤で大きく」 |\n"
     assert_includes text, "表の後も確認できます。\n"
   end
+
+  def test_strips_bold_in_table_rows_across_chunks_while_preserving_code_blocks_and_inline_code
+    rewriter = Ljack::Sse::StreamRewriter.new(transformer: stub_transformer)
+
+    markdown = <<~MD
+      | **項目** | **コード** | **説明** |
+      |---|---|---|
+      | **スレッド** | `**kwargs` | **安全**に使用することができます |
+      ```ruby
+      # **code fence bold** must stay verbatim
+      ```
+    MD
+
+    raw_stream = +""
+    raw_stream << sse("content_block_start", { "type" => "content_block_start", "index" => 0, "content_block" => { "type" => "text", "text" => "" } })
+    raw_stream << sse("content_block_delta", { "type" => "content_block_delta", "index" => 0, "delta" => { "type" => "text_delta", "text" => markdown } })
+    raw_stream << sse("content_block_stop", { "type" => "content_block_stop", "index" => 0 })
+
+    output = +""
+    raw_stream.bytes.each_slice(13) { |slice| output << rewriter.feed(slice.pack("C*")) }
+    output << rewriter.finish
+
+    text = collect_text_deltas(output).join
+    assert_includes text, "| 項目 | コード | 説明 |\n"
+    assert_includes text, "| スレッド | `**kwargs` | 安全に使用することができます |\n"
+    assert_includes text, "# **code fence bold** must stay verbatim\n"
+  end
 end

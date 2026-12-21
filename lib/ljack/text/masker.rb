@@ -2,11 +2,12 @@
 
 module Ljack
   module Text
-    # Masks inline code (`...`), URLs, and Markdown links before text rewriting
-    # so neither rules nor ONNX Seq2Seq models corrupt code or URLs.
+    # Masks inline code (`...`) and URLs before text rewriting so neither
+    # formatting cleanup nor local LLMs corrupt code or URLs.
     module Masker
       INLINE_CODE_RE = /`+[^`]+`+/.freeze
       URL_RE = %r{https?://[^\s\)\]>」』】]+}.freeze
+      BOLD_RE = /\*\*(?!\s)([^*\n]+?)(?<!\s)\*\*/.freeze
       PLACEHOLDER_PREFIX = "__LJACK_PH_"
       PLACEHOLDER_SUFFIX = "__"
 
@@ -39,6 +40,19 @@ module Ljack
           restored.gsub!(token) { original }
         end
         restored
+      end
+
+      def strip_bold_masked(masked_text)
+        return masked_text unless masked_text.include?("**")
+
+        masked_text.gsub(BOLD_RE, '\1')
+      end
+
+      def strip_bold(text)
+        return text if text.nil? || !text.include?("**")
+
+        masked, placeholders = mask(text)
+        unmask(strip_bold_masked(masked), placeholders)
       end
     end
   end
