@@ -40,8 +40,7 @@ module Ljack
 
     def transform(text)
       return text if text.nil? || text.strip.empty?
-      return text if horizontal_rule?(text)
-      return Text::Masker.strip_bold(text) if table_row?(text)
+      return text if structural_markdown_line?(text)
 
       # Preserve Markdown structural prefixes (headings, bullets, blockquotes, continuation indents) verbatim
       md_prefix = ""
@@ -52,18 +51,14 @@ module Ljack
         return text if body.strip.empty?
       end
 
-      if md_prefix.match?(HEADING_PREFIX_RE) || body.strip.length < MIN_PROSE_CHARS
-        return "#{md_prefix}#{Text::Masker.strip_bold(body)}"
-      end
+      return text if md_prefix.match?(HEADING_PREFIX_RE)
+      return text if body.strip.length < MIN_PROSE_CHARS
 
-      # Stage 1: Mask inline code / URLs and strip Markdown bold emphasis (**...**)
+      # Stage 1: Mask inline code / URLs
       masked, placeholders = Text::Masker.mask(body)
-      masked = Text::Masker.strip_bold_masked(masked)
 
-      # Skip non-Japanese prose (e.g., English changelogs, bare Markdown links) for LLM
-      unless strip_placeholders(masked, placeholders).match?(JAPANESE_CHAR_RE)
-        return "#{md_prefix}#{Text::Masker.unmask(masked, placeholders)}"
-      end
+      # Skip non-Japanese prose (e.g., English changelogs, bare Markdown links) completely
+      return text unless strip_placeholders(masked, placeholders).match?(JAPANESE_CHAR_RE)
 
       # Stage 2: Rewrite masked prose with the local LLM (or injected rewriter)
       candidate = generate_candidate(masked)
@@ -90,13 +85,13 @@ module Ljack
 
     private
 
-    def horizontal_rule?(text)
-      text.strip.match?(HORIZONTAL_RULE_RE)
-    end
-
-    def table_row?(text)
+    def structural_markdown_line?(text)
       stripped = text.strip
-      stripped.match?(TABLE_ROW_RE) || stripped.count("|") >= 2
+      return true if stripped.match?(HORIZONTAL_RULE_RE)
+      return true if stripped.match?(TABLE_ROW_RE)
+      return true if stripped.count("|") >= 2
+
+      false
     end
 
     def generate_candidate(masked)
