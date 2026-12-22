@@ -49,7 +49,7 @@ pip install -r training/requirements.txt
 # 2. training/build_dataset.py のルールを編集してデータセットを生成（完全オフライン）
 python training/build_dataset.py
 
-# 3. 差分重み付け QLoRA (SFT) + 省メモリ DPO を学習（training/output/peft/ に出力）
+# 3. 差分重み付け QLoRA を学習（training/output/peft/ に出力）
 python training/train_lora.py
 
 # 4. 同梱スクリプトで PEFT LoRA を GGUF に変換（llama.cpp の別途取得は不要）
@@ -89,14 +89,3 @@ Claude Code (ANTHROPIC_BASE_URL=http://127.0.0.1:8787)
 cd ~/ljack
 bundle exec rake test
 ```
-
-## 主なファイル構成
-
-- `lib/ljack/proxy/server.rb` — `Async::HTTP::Server` / `Client` によるストリーミング SSE リバースプロキシ
-- `lib/ljack/sse/parser.rb`, `lib/ljack/sse/stream_rewriter.rb` — SSE パーサ・文単位バッファ・CommonMark コードフェンス/`tool_use` バイパス状態機械
-- `lib/ljack/pipeline.rb` — マスキング・ローカル LLM 呼び出し・出力整合性ガードのパイプライン
-- `lib/ljack/llm/client.rb` — `Async::HTTP` / `Net::HTTP` 両対応のローカル LLM HTTP クライアント
-- `lib/ljack/llm/server_manager.rb` — `llama-server` の探索・起動・停止・LoRA 自動取得・バイナリ導入
-- `lib/ljack/llm/prompt.rb` — システムプロンプト定義
-- `lib/ljack/text/masker.rb` — インラインコード/URL マスキング＆安全な復元
-- `training/build_dataset.py`, `training/train_lora.py`, `training/convert_peft_to_gguf.py`, `training/eval_lora.py` — 完全オフライン校正データセット生成・差分重み付け QLoRA + DPO 学習・GGUF 変換・精度検証スクリプト

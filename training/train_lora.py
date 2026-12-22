@@ -378,9 +378,9 @@ def parse_args():
     parser.add_argument("--init-adapter", type=Path, default=None, help="Optional existing PEFT adapter directory to resume from")
     parser.add_argument("--data-dir", type=Path, default=DEFAULT_OUTPUT_ROOT / "data", help="Directory with train.jsonl, val.jsonl, and optional dpo.jsonl")
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUTPUT_ROOT / "peft", help="Output directory for PEFT LoRA adapter")
-    parser.add_argument("--epochs", type=int, default=3, help="SFT epochs")
-    parser.add_argument("--batch-size", type=int, default=2, help="SFT micro-batch size")
-    parser.add_argument("--grad-accum", type=int, default=8, help="Gradient accumulation steps")
+    parser.add_argument("--epochs", type=int, default=2, help="SFT epochs")
+    parser.add_argument("--batch-size", type=int, default=1, help="SFT micro-batch size (1 keeps VRAM ~4.6GB on 8GB WSL GPUs)")
+    parser.add_argument("--grad-accum", type=int, default=16, help="Gradient accumulation steps")
     parser.add_argument("--lr", type=float, default=2e-4, help="SFT peak learning rate")
     parser.add_argument("--diff-weight", type=float, default=4.0, help="Loss weight multiplier on edited/inserted tokens during SFT")
     parser.add_argument("--dpo-epochs", type=int, default=0, help="Optional DPO epochs after SFT (0 by default to avoid forced-edit overcorrection)")
@@ -495,6 +495,10 @@ def main():
 
             val_plain, val_weighted = evaluate(model, val_loader)
             print(f"[sft] End of epoch {epoch}: val_plain_ce={val_plain:.4f}, val_diff_ce={val_weighted:.4f}", flush=True)
+            args.out_dir.mkdir(parents=True, exist_ok=True)
+            model.save_pretrained(args.out_dir)
+            tokenizer.save_pretrained(args.out_dir)
+            torch.cuda.empty_cache()
 
         # Free SFT optimizer states before DPO to keep VRAM low
         del optimizer, scheduler

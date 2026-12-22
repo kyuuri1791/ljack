@@ -23,11 +23,13 @@ module Ljack
     DOUBLE_NEGATION_RE = /(?:(?:ない|ず|なしに|なく|ぬ).*(?:ない|ません|ありません|できません|できない)|(?:わけ|こと|もの)では(?:ない|ありません)|(?:珍しく|少なく|悪く|難しく|不思議では)(?:ない|ありません)|ざるを得ない|ほかない)/
     NEGATIVE_SEMANTIC_CUE_RE = /(?:ない|ません|ず|ぬ|防|避|解消|抑|禁|不可|不要|非|未|無|難|無理|失敗|エラー|必須|必要|制限|省略|除)/
     POLITE_ENDING_RE = /(?:です|ます|ません|でした|ました|ください|ましょう|でしょうか)(?:[（(][^）)\n]+[）)])?[。！!？?ねよ]*\z/
+    FRAGMENT_PERIOD_ALLOW_RE = /(?:[一-龥ァ-ヶA-Za-z0-9％%＞>」』】）)]|など|のみ|だけ|ほど|くらい|ぐらい|ごろ|前後|程度|未満|以上|以下|以内)。\z/
     REQUEST_ENDING_RE = /(?:ください|ましょう)[。！!]?\z/
     QUESTION_ENDING_RE = /(?:[？?]|(?:でしょうか|ますか|ですか)[。]?)\z/
     STUTTER_RE = /(.{2,12}?)\1/
     DOUBLE_ACCUSATIVE_RE = /かを[^、。，．\n]{0,40}?を(?:[ぁ-んァ-ヶ一-龥]{1,10}(?:する|します|して|した|できる|できます|ください)|検討|確認|検証|選択|指定|使用|利用|設定|変更|追加|削除|実行|試)/
-    BROKEN_ACCUSATIVE_REQUIRED_RE = /を(?:見直し|確認|検証|更新|設定|変更|修正|調査|調整|削除|追加|作成|検討|対策|対応|移行|導入|実装|再起動|初期化)が(?:必要|必須|重要|不可欠)/
+    SAHEN_GUARD_NOUNS = "見直し|確認|検証|更新|設定|変更|修正|調査|調整|削除|追加|作成|検討|対策|対応|移行|導入|実装|再起動|初期化|監視|計測|比較|分析|設計|運用|管理|処理|実行|取得|保存"
+    BROKEN_ACCUSATIVE_NOMINAL_RE = /を(?:#{SAHEN_GUARD_NOUNS})(?:が(?:必要|必須|重要|不可欠)|に(?:向[きく]|適し|かか|要す|使|利用|対応|伴|よる|より|よって)|の(?:際|前|後|ため|対象|結果|有無))/
     BROKEN_OKURIGANA_RE = /[書聞描置働防稼泳急呼運遊学読飲休進組住試押貸示使買扱洗従伴](?:る|れる|られる)/
     DOUBLE_POTENTIAL_RE = /(?:使える|書ける|読める|動かせる|減らせる|防げる|試せる|選べる|作れる|見つけられる|調べられる|直せる|変えられる|消せる|止められる|省ける|避けられる|抑えられる)こと[がもは]でき/
     HEDGING_PRESERVE_RE = /(?:ほぼ|ほとんど|大体|大抵|概ね|あまり)/
@@ -211,8 +213,9 @@ module Ljack
       # Block accidental terminal negation flips while allowing double-negation & clause rephrasings
       return :polarity_inverted if terminal_polarity_inverted?(clean_masked, clean_candidate)
 
-      # Preserve polite vs plain/bullet-heading register (e.g. plain list items must not gain 「〜ます」)
-      return :polite_register_changed unless clean_masked.match?(POLITE_ENDING_RE) == clean_candidate.match?(POLITE_ENDING_RE)
+      # Preserve polite vs plain/bullet-heading register, while allowing period-terminated
+      # noun fragments (e.g. 「254台 × 数十ポートで約1万接続。」「〜確認など。」) to gain a polite predicate
+      return :polite_register_changed if polite_register_violated?(clean_masked, clean_candidate)
 
       # Preserve request & question speech-act mood (e.g. 「〜ください」 must not turn into 「〜ことがあります」)
       return :request_mood_lost if clean_masked.match?(REQUEST_ENDING_RE) && !clean_candidate.match?(REQUEST_ENDING_RE)
@@ -235,8 +238,8 @@ module Ljack
         return :double_accusative
       end
 
-      # Reject particle blend 「Xの見直しが必要です」 -> 「Xを見直しが必要です」
-      if !clean_masked.match?(BROKEN_ACCUSATIVE_REQUIRED_RE) && clean_candidate.match?(BROKEN_ACCUSATIVE_REQUIRED_RE)
+      # Reject particle blend 「Xの見直しが必要です」 -> 「Xを見直しが必要です」 or 「Xの検証に向きます」 -> 「Xを検証に向きます」
+      if !clean_masked.match?(BROKEN_ACCUSATIVE_NOMINAL_RE) && clean_candidate.match?(BROKEN_ACCUSATIVE_NOMINAL_RE)
         return :broken_case_particle
       end
 
@@ -262,6 +265,16 @@ module Ljack
       return :low_char_precision if clean_masked.length >= 12 && char_precision(clean_candidate, clean_masked) < 0.40
 
       nil
+    end
+
+    def polite_register_violated?(source, candidate)
+      src_polite = source.match?(POLITE_ENDING_RE)
+      cand_polite = candidate.match?(POLITE_ENDING_RE)
+      return false if src_polite == cand_polite
+
+      return true if src_polite && !cand_polite
+
+      !source.strip.match?(FRAGMENT_PERIOD_ALLOW_RE)
     end
 
     def terminal_polarity_inverted?(source, candidate)

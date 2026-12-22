@@ -168,6 +168,7 @@ TERMINAL_NEGATION_RE = re.compile(r"(?:ない|ません|できません|でき�
 DOUBLE_NEGATION_RE = re.compile(r"(?:(?:ない|ず|なしに|なく|ぬ).*(?:ない|ません|ありません|できません|できない)|(?:わけ|こと|もの)では(?:ない|ありません)|(?:珍しく|少なく|悪く|難しく|不思議では)(?:ない|ありません)|ざるを得ない|ほかない)")
 NEGATIVE_SEMANTIC_CUE_RE = re.compile(r"(?:ない|ません|ず|ぬ|防|避|解消|抑|禁|不可|不要|非|未|無|難|無理|失敗|エラー|必須|必要|制限|省略|除)")
 POLITE_ENDING_RE = re.compile(r"(?:です|ます|ません|でした|ました|ください|ましょう|でしょうか)(?:[（(][^）)\n]+[）)])?[。！!？?ねよ]*\Z")
+FRAGMENT_PERIOD_ALLOW_RE = re.compile(r"(?:[一-龥ァ-ヶA-Za-z0-9％%＞>」』】）)]|など|のみ|だけ|ほど|くらい|ぐらい|ごろ|前後|程度|未満|以上|以下|以内)。\Z")
 REQUEST_ENDING_RE = re.compile(r"(?:ください|ましょう)[。！!]?\Z")
 QUESTION_ENDING_RE = re.compile(r"(?:[？?]|(?:でしょうか|ますか|ですか)[。]?)\Z")
 PUNCTUATION_ONLY_RE = re.compile(r"[、。,\s]")
@@ -175,8 +176,9 @@ STUTTER_RE = re.compile(r"(.{2,12}?)\1")
 DOUBLE_ACCUSATIVE_RE = re.compile(
     r"かを[^、。，．\n]{0,40}?を(?:[ぁ-んァ-ヶ一-龥]{1,10}(?:する|します|して|した|できる|できます|ください)|検討|確認|検証|選択|指定|使用|利用|設定|変更|追加|削除|実行|試)"
 )
-BROKEN_ACCUSATIVE_REQUIRED_RE = re.compile(
-    r"を(?:見直し|確認|検証|更新|設定|変更|修正|調査|調整|削除|追加|作成|検討|対策|対応|移行|導入|実装|再起動|初期化)が(?:必要|必須|重要|不可欠)"
+SAHEN_GUARD_NOUNS = "見直し|確認|検証|更新|設定|変更|修正|調査|調整|削除|追加|作成|検討|対策|対応|移行|導入|実装|再起動|初期化|監視|計測|比較|分析|設計|運用|管理|処理|実行|取得|保存"
+BROKEN_ACCUSATIVE_NOMINAL_RE = re.compile(
+    rf"を(?:{SAHEN_GUARD_NOUNS})(?:が(?:必要|必須|重要|不可欠)|に(?:向[きく]|適し|かか|要す|使|利用|対応|伴|よる|より|よって)|の(?:際|前|後|ため|対象|結果|有無))"
 )
 BROKEN_OKURIGANA_RE = re.compile(r"[書聞描置働防稼泳急呼運遊学読飲休進組住試押貸示使買扱洗従伴](?:る|れる|られる)")
 DOUBLE_POTENTIAL_RE = re.compile(
@@ -201,6 +203,11 @@ REALWORLD_STREAM_PROBES = [
     "Rails 5.2以降では、Active Recordの切断と再接続を手書きする必要は通常ありません。",
     "安定するまでUnicornの設定を残しておくと、すぐに切り戻せます。",
     "スレッドを増やしてスループットが伸びずp99だけが悪化するなら、増やしすぎです。",
+    "- 大量URLのリンク切れチェック: ブックマーク数千件の生存確認など。",
+    "- 自宅LANのスキャナ: 254台 × 数十ポートで約1万接続。",
+    "- 自作サーバーの負荷試験: 1スレッドを1ユーザーに見立て、「ログイン → 数秒考える → 操作」を素直な逐次コードで書けます。",
+    "数千の同時接続を張りっぱなしにするWebSocketやチャットサーバーの検証に向きます。",
+    "- 並行処理のバグ出し: ロックやDBのトランザクション、コネクションプールに数千スレッドをぶつけて、競合やデッドロックを炙り出します。",
 ]
 
 
@@ -276,8 +283,11 @@ def validate_output(candidate: str, masked: str, placeholders: list[str], legacy
             if not src_neg and cand_neg and not NEGATIVE_SEMANTIC_CUE_RE.search(cm) and not DOUBLE_NEGATION_RE.search(cc):
                 return False, "polarity_inverted"
 
-    if bool(POLITE_ENDING_RE.search(cm)) != bool(POLITE_ENDING_RE.search(cc)):
-        return False, "polite_register"
+    src_pol = bool(POLITE_ENDING_RE.search(cm))
+    cand_pol = bool(POLITE_ENDING_RE.search(cc))
+    if src_pol != cand_pol:
+        if legacy_guards or (src_pol and not cand_pol) or not FRAGMENT_PERIOD_ALLOW_RE.search(cm.strip()):
+            return False, "polite_register"
     if bool(REQUEST_ENDING_RE.search(cm)) and not bool(REQUEST_ENDING_RE.search(cc)):
         return False, "request_mood"
     if bool(QUESTION_ENDING_RE.search(cm)) and not bool(QUESTION_ENDING_RE.search(cc)):
@@ -302,7 +312,7 @@ def validate_output(candidate: str, masked: str, placeholders: list[str], legacy
     if not legacy_guards:
         if not DOUBLE_ACCUSATIVE_RE.search(cm) and DOUBLE_ACCUSATIVE_RE.search(cc):
             return False, "double_accusative"
-        if not BROKEN_ACCUSATIVE_REQUIRED_RE.search(cm) and BROKEN_ACCUSATIVE_REQUIRED_RE.search(cc):
+        if not BROKEN_ACCUSATIVE_NOMINAL_RE.search(cm) and BROKEN_ACCUSATIVE_NOMINAL_RE.search(cc):
             return False, "broken_case_particle"
         if not BROKEN_OKURIGANA_RE.search(cm) and BROKEN_OKURIGANA_RE.search(cc):
             return False, "broken_okurigana"

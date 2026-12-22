@@ -34,6 +34,9 @@ class PipelineTest < Minitest::Test
       case s
       when /上限を付けている/ then "周辺 gem が puma のバージョン上限を設定しています"
       when /動きます/ then "Unicorn は複数のプロセスで動く"
+      when /である。\z/ then "この設定は本番環境でのみ有効です。"
+      when /生存確認など。\z/ then "ブックマーク数千件のリンク切れ確認などが挙げられます。"
+      when /約1万接続。\z/ then "254台 × 数十ポートで約1万接続になります。"
       else s
       end
     end
@@ -46,6 +49,19 @@ class PipelineTest < Minitest::Test
     assert_equal(
       "- Unicorn は複数のプロセスで動きます。",
       pipeline.transform("- Unicorn は複数のプロセスで動きます。")
+    )
+    assert_equal(
+      "この設定は本番環境でのみ有効である。",
+      pipeline.transform("この設定は本番環境でのみ有効である。")
+    )
+    # Period-terminated noun fragments ARE allowed to gain natural polite predicates
+    assert_equal(
+      "- 大量URLのリンク切れチェック: ブックマーク数千件のリンク切れ確認などが挙げられます。",
+      pipeline.transform("- 大量URLのリンク切れチェック: ブックマーク数千件の生存確認など。")
+    )
+    assert_equal(
+      "- 自宅LANのスキャナ: 254台 × 数十ポートで約1万接続になります。",
+      pipeline.transform("- 自宅LANのスキャナ: 254台 × 数十ポートで約1万接続。")
     )
   end
 
@@ -277,6 +293,10 @@ class PipelineTest < Minitest::Test
 
     nominal_req = "同じシグナルでも意味が異なるため、デプロイスクリプトやsystemd、logrotateの見直しが必要です。"
     assert_equal nominal_req, pipeline.transform(nominal_req)
+
+    nominal_suit = "数千の同時接続を張りっぱなしにするWebSocketやチャットサーバーの検証に向きます。"
+    stub_suit = Ljack::Pipeline.new(Ljack::Config.new, rewriter: ->(_s) { "数千の同時接続を張りっぱなしにするWebSocketやチャットサーバーを検証に向きます。" })
+    assert_equal nominal_suit, stub_suit.transform(nominal_suit)
 
     okurigana = "それに合わせて最小構成を書くこともできます。"
     assert_equal okurigana, pipeline.transform(okurigana)
