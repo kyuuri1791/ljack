@@ -36,6 +36,33 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:8787 claude
 ljack serve --model /path/to/model.gguf --lora /path/to/lora.gguf
 ```
 
+## 自分好みに LoRA を再学習する
+
+デフォルトの校正ルール（書き換えたい表現・ひらがな→漢字・そのまま維持したい表現）は `training/build_dataset.py` に定義されています。自分好みに書き換えて QLoRA を再学習することで、カスタムの校正モデルを作れます（NVIDIA GPU / VRAM 8GB 程度を想定）。
+
+```bash
+# 1. Python 環境を用意
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r training/requirements.txt
+
+# 2. training/build_dataset.py のルールを編集してデータセットを生成
+python training/build_dataset.py
+
+# 3. QLoRA を学習（training/output/peft/ に出力）
+python training/train_lora.py
+
+# 4. llama.cpp の convert_lora_to_gguf.py で GGUF に変換
+python /path/to/llama.cpp/convert_lora_to_gguf.py \
+  --base-model-id Qwen/Qwen3-4B-Instruct-2507 \
+  --outtype f16 \
+  --outfile training/output/custom-lora.gguf \
+  training/output/peft
+
+# 5. 作成した LoRA を指定して起動
+ljack serve --lora training/output/custom-lora.gguf
+```
+
 ## アーキテクチャ
 
 ```text
@@ -71,3 +98,4 @@ bundle exec rake test
 - `lib/ljack/llm/server_manager.rb` — `llama-server` の探索・起動・停止・LoRA 自動取得・バイナリ導入
 - `lib/ljack/llm/prompt.rb` — システムプロンプト定義
 - `lib/ljack/text/masker.rb` — インラインコード/URL マスキング＆安全な復元
+- `training/build_dataset.py`, `training/train_lora.py` — 校正用データセット生成・QLoRA 再学習スクリプト
