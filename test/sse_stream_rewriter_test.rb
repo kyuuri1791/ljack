@@ -161,4 +161,27 @@ class SseStreamRewriterTest < Minitest::Test
     assert_includes text, "| CSS | 見た目 | 「見出しは赤で大きく」 |\n"
     assert_includes text, "表の後も確認できます。\n"
   end
+
+  def test_passes_sliding_context_and_resets_on_blank_line
+    received = []
+    ctx_transformer = lambda do |s, context: nil|
+      received << [s, context]
+      s.sub("を使用することができます", "を使えます")
+    end
+    rewriter = Ljack::Sse::StreamRewriter.new(transformer: ctx_transformer, context_sentences: 2)
+
+    markdown = "1文目を使用することができます。2文目です。3文目です。\n\n別段落の1文目です。"
+    raw_stream = +""
+    raw_stream << sse("content_block_start", { "type" => "content_block_start", "index" => 0, "content_block" => { "type" => "text", "text" => "" } })
+    raw_stream << sse("content_block_delta", { "type" => "content_block_delta", "index" => 0, "delta" => { "type" => "text_delta", "text" => markdown } })
+    raw_stream << sse("content_block_stop", { "type" => "content_block_stop", "index" => 0 })
+
+    rewriter.feed(raw_stream)
+    rewriter.finish
+
+    assert_equal ["1文目を使用することができます。", nil], received[0]
+    assert_equal ["2文目です。", ["1文目を使えます。"]], received[1]
+    assert_equal ["3文目です。", ["1文目を使えます。", "2文目です。"]], received[2]
+    assert_equal ["別段落の1文目です。", nil], received[3]
+  end
 end

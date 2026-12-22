@@ -26,6 +26,7 @@ import json
 import math
 import os
 import random
+import re
 import time
 from pathlib import Path
 
@@ -41,6 +42,14 @@ from transformers import AutoModelForCausalLM, AutoTokenizer, get_cosine_schedul
 
 DEFAULT_BASE_MODEL = "unsloth/Qwen3-4B-Instruct-2507-bnb-4bit"
 DEFAULT_OUTPUT_ROOT = Path(__file__).resolve().parent / "output"
+
+
+TARGET_TAG_RE = re.compile(r"<target>\n(.*?)\n</target>", re.DOTALL)
+
+
+def extract_target_text(user_text: str) -> str:
+    m = TARGET_TAG_RE.search(user_text)
+    return m.group(1) if m else user_text
 
 
 def build_chatml_prompt(system_text: str, user_text: str) -> str:
@@ -107,7 +116,8 @@ class ChatRewriteDataset(Dataset):
                     continue
 
                 resp_ids = full_ids[len(prompt_ids) :]
-                src_ids = tokenizer(msgs[1]["content"], add_special_tokens=False)["input_ids"]
+                raw_target_src = extract_target_text(msgs[1]["content"])
+                src_ids = tokenizer(raw_target_src, add_special_tokens=False)["input_ids"]
                 resp_weights = compute_response_weights(src_ids, resp_ids, suffix_len, diff_weight)
 
                 labels = [-100] * len(prompt_ids) + resp_ids

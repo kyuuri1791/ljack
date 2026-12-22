@@ -34,6 +34,7 @@ LEGACY_SYSTEM_PROMPT = (
 DEFAULT_SYSTEM_PROMPT = (
     "技術解説の日本語に翻訳調や不自然な表現・ひらがな過多・くどい反復があれば、"
     "意味やコード・数値を保ったまま自然な日本語に推敲してください。"
+    "<context>がある場合は前文脈として参照し、<target>の1文のみ（タグなし）を出力してください。"
     "すでに自然な文はそのまま出力してください。"
 )
 
@@ -169,7 +170,29 @@ REQUEST_ENDING_RE = re.compile(r"(?:ください|ましょう)[。！!]?\Z")
 QUESTION_ENDING_RE = re.compile(r"(?:[？?]|(?:でしょうか|ますか|ですか)[。]?)\Z")
 PUNCTUATION_ONLY_RE = re.compile(r"[、。,\s]")
 STUTTER_RE = re.compile(r"(.{2,12}?)\1")
+DOUBLE_ACCUSATIVE_RE = re.compile(
+    r"かを[^、。，．\n]{0,40}?を(?:[ぁ-んァ-ヶ一-龥]{1,10}(?:する|します|して|した|できる|できます|ください)|検討|確認|検証|選択|指定|使用|利用|設定|変更|追加|削除|実行|試)"
+)
+HEDGING_PRESERVE_RE = re.compile(r"(?:ほぼ|ほとんど|大体|大抵|概ね|あまり)")
 THINK_BLOCK_RE = re.compile(r"\A<think>.*?</think>\s*", re.DOTALL)
+CONTEXT_LEAK_RE = re.compile(r"\A<context>.*?</context>\s*", re.DOTALL)
+TARGET_WRAP_RE = re.compile(r"\A<target>\s*(.*?)\s*</target>\Z", re.DOTALL)
+
+# 4. Real-world continuous stream regression probes (Unicorn -> Puma explanation stream)
+REALWORLD_STREAM_PROBES = [
+    '{"title":"UnicornからPumaへの移行"}',
+    "最大の違いは並行処理モデルです。",
+    "Unicornは1プロセスで1リクエスト、Pumaは1プロセス内の複数スレッドで複数リクエストを処理します。",
+    "次のような、スレッド間で共有される可変状態を探します。",
+    "この種の不具合は通常のテストではほぼ見つからないため、コード確認と並行負荷テストが必要です。",
+    "DB全体の最大接続数は、概ね「サーバー数 × workers × pool」です。",
+    "Sidekiqなどの分も加えて、DBの上限に収まるか確認してください。",
+    "スレッド数を増やすと、1プロセスあたりのメモリは増える傾向があります。",
+    "jemallocの利用か`MALLOC_ARENA_MAX=2`を検討してください。",
+    "Rails 5.2以降では、Active Recordの切断と再接続を手書きする必要は通常ありません。",
+    "安定するまでUnicornの設定を残しておくと、すぐに切り戻せます。",
+    "スレッドを増やしてスループットが伸びずp99だけが悪化するなら、増やしすぎです。",
+]
 
 
 def mask_text(body: str):
@@ -267,6 +290,12 @@ def validate_output(candidate: str, masked: str, placeholders: list[str], legacy
         if f"{unit}{unit}" not in cm:
             return False, f"stutter:{unit}"
 
+    if not legacy_guards:
+        if not DOUBLE_ACCUSATIVE_RE.search(cm) and DOUBLE_ACCUSATIVE_RE.search(cc):
+            return False, "double_accusative"
+        if "ほぼ" in cm and not HEDGING_PRESERVE_RE.search(cc):
+            return False, "qualifier_dropped"
+
     if len(masked) >= 12 and len(candidate) < len(masked) * 0.3:
         return False, "too_short"
     if len(candidate) > len(masked) * 2.5 + 32:
@@ -283,13 +312,19 @@ def allocate_free_port() -> int:
         return s.getsockname()[1]
 
 
-def query_llm(port: int, system_prompt: str, text: str) -> str:
+def query_llm(port: int, system_prompt: str, text: str, context: list[str] | None = None) -> str:
+    if context:
+        ctx_str = "\n".join(s.strip() for s in context if s.strip())
+        user_msg = f"<context>\n{ctx_str}\n</context>\n<target>\n{text}\n</target>" if ctx_str else text
+    else:
+        user_msg = text
+
     payload = json.dumps(
         {
             "model": "local",
             "messages": [
                 {"role": "system", "content": system_prompt},
-                {"role": "user", "content": text},
+                {"role": "user", "content": user_msg},
             ],
             "temperature": 0.0,
             "max_tokens": 160,
@@ -304,10 +339,29 @@ def query_llm(port: int, system_prompt: str, text: str) -> str:
     with urllib.request.urlopen(req, timeout=15) as resp:
         data = json.loads(resp.read().decode("utf-8"))
     raw = data["choices"][0]["message"]["content"]
-    return THINK_BLOCK_RE.sub("", raw.strip()).strip()
+    cleaned = THINK_BLOCK_RE.sub("", raw.strip()).strip()
+    cleaned = CONTEXT_LEAK_RE.sub("", cleaned).strip()
+    m = TARGET_WRAP_RE.match(cleaned)
+    if m:
+        cleaned = m.group(1).strip()
+    return cleaned
 
 
-def run_pipeline_sim(port: int, system_prompt: str, text: str, legacy_guards: bool):
+def is_json_payload(text: str) -> bool:
+    s = text.strip()
+    if not ((s.startswith("{") and s.endswith("}")) or (s.startswith("[") and s.endswith("]"))):
+        return False
+    try:
+        val = json.loads(s)
+        return isinstance(val, (dict, list))
+    except Exception:
+        return False
+
+
+def run_pipeline_sim(port: int, system_prompt: str, text: str, legacy_guards: bool, context: list[str] | None = None):
+    if is_json_payload(text):
+        return text, text, "skipped_json"
+
     m = MARKDOWN_PREFIX_RE.match(text)
     md_prefix = m.group(1) if m else ""
     body = text[len(md_prefix) :]
@@ -315,7 +369,7 @@ def run_pipeline_sim(port: int, system_prompt: str, text: str, legacy_guards: bo
         return text, text, "skipped_short"
 
     masked, phs = mask_text(body)
-    cand_masked = query_llm(port, system_prompt, masked)
+    cand_masked = query_llm(port, system_prompt, masked, context=context)
     raw_unmasked = f"{md_prefix}{unmask_text(cand_masked, phs)}"
     ok, reason = validate_output(cand_masked, masked, phs, legacy_guards=legacy_guards)
     final = raw_unmasked if ok else text
@@ -326,7 +380,7 @@ def main():
     cache_root = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "ljack"
     parser = argparse.ArgumentParser(description="Evaluate ljack GGUF LoRA adapter via llama-server.")
     parser.add_argument("--llama-server", type=Path, default=cache_root / "llama-server" / "llama-server")
-    parser.add_argument("--model", type=Path, default=cache_root / "models" / "Qwen3-4B-Instruct-2507-Q4_K_M.gguf")
+    parser.add_argument("--model", type=Path, default=cache_root / "models" / "Qwen3-4B-Instruct-2507-Q6_K.gguf")
     parser.add_argument("--lora", type=Path, default=cache_root / "lora" / "ljack-qwen3-4b-lora.gguf")
     parser.add_argument("--no-lora", action="store_true", help="Evaluate base model without LoRA")
     parser.add_argument("--legacy-prompt", action="store_true", help="Use v0.7.6 system prompt")
@@ -417,6 +471,26 @@ def main():
                     f"[eval] {suite_name:18s}: Kept      {keep_n:2d}/{len(probes):2d} ({keep_n/len(probes):5.1%}) | "
                     f"Touched     {changed:2d} | Guard-rejected {guard_rejected:2d} | {dt*1000/len(probes):.1f} ms/sent"
                 )
+
+        # Evaluate sequential stream with 2-sentence sliding context
+        t0 = time.time()
+        ctx_window = []
+        stream_items = []
+        for src in REALWORLD_STREAM_PROBES:
+            cur_ctx = list(ctx_window) if ctx_window else None
+            final, raw_llm, reason = run_pipeline_sim(port, sys_prompt, src, args.legacy_guards, context=cur_ctx)
+            stream_items.append({"src": src, "context": cur_ctx, "final": final, "raw_llm": raw_llm, "guard": reason})
+            if not src.strip().startswith(("{", "[", "|", "---")):
+                ctx_window.append(final.strip())
+                if len(ctx_window) > 2:
+                    ctx_window.pop(0)
+        dt = time.time() - t0
+        report["suites"]["realworld_stream"] = {
+            "total": len(REALWORLD_STREAM_PROBES),
+            "avg_ms": round(dt * 1000 / len(REALWORLD_STREAM_PROBES), 1),
+            "items": stream_items,
+        }
+        print(f"[eval] {'realworld_stream':18s}: Evaluated {len(REALWORLD_STREAM_PROBES)} sequential sentences w/ context | {dt*1000/len(REALWORLD_STREAM_PROBES):.1f} ms/sent")
 
         if args.out_json:
             args.out_json.parent.mkdir(parents=True, exist_ok=True)

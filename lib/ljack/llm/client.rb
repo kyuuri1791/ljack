@@ -19,6 +19,8 @@ module Ljack
     # and falls back to persistent Net::HTTP when invoked synchronously (e.g. `ljack transform`).
     class Client
       THINK_BLOCK_RE = /\A<think>.*?<\/think>\s*/m
+      TARGET_WRAP_RE = /\A<target>\s*(.*?)\s*<\/target>\z/m
+      CONTEXT_LEAK_RE = /\A<context>.*?<\/context>\s*/m
       WARMUP_TEXT = "これはウォームアップ用のテスト文です。"
 
       attr_reader :endpoint_url, :model_name, :system_prompt
@@ -39,10 +41,12 @@ module Ljack
         @net_http = nil
       end
 
-      # Rewrites a single masked Japanese sentence. Returns nil on transport/API error
-      # so Pipeline safely falls back to the original text without interrupting the SSE stream.
-      def generate(text)
-        status, body = post_chat_completion(text)
+      # Rewrites a single masked Japanese sentence (optionally accompanied by prior
+      # context sentences). Returns nil on transport/API error so Pipeline safely falls
+      # back to the original text without interrupting the SSE stream.
+      def generate(text, context: nil)
+        user_content = format_user_message(text, context)
+        status, body = post_chat_completion(user_content)
 
         unless status == 200
           $stderr.puts("[ljack llm warning] HTTP #{status} from #{@endpoint_url}: #{body.to_s[0, 200]}")
@@ -73,6 +77,13 @@ module Ljack
         return "#{stripped}/chat/completions" if stripped.end_with?("/v1")
 
         "#{stripped}/v1/chat/completions"
+      end
+
+      def format_user_message(text, context)
+        ctx_str = Array(context).map { |s| s.to_s.strip }.reject(&:empty?).join("\n")
+        return text if ctx_str.empty?
+
+        "<context>\n#{ctx_str}\n</context>\n<target>\n#{text}\n</target>"
       end
 
       def build_payload(text)
@@ -189,6 +200,8 @@ module Ljack
         return nil unless raw.is_a?(String)
 
         cleaned = raw.strip.sub(THINK_BLOCK_RE, "").strip
+        cleaned = cleaned.sub(CONTEXT_LEAK_RE, "").strip
+        cleaned = Regexp.last_match(1).strip if cleaned =~ TARGET_WRAP_RE
         cleaned.empty? ? nil : cleaned
       end
     end

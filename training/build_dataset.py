@@ -22,13 +22,24 @@ import random
 import re
 from pathlib import Path
 
-from eval_lora import DEFAULT_SYSTEM_PROMPT, HOLDOUT_REWRITES, KEEP_PROBES, UNSEEN_CLAUDE_PROBES
+from eval_lora import (
+    DEFAULT_SYSTEM_PROMPT,
+    HOLDOUT_REWRITES,
+    KEEP_PROBES,
+    REALWORLD_STREAM_PROBES,
+    UNSEEN_CLAUDE_PROBES,
+)
 
 DEFAULT_OUT_DIR = Path(__file__).resolve().parent / "output" / "data"
 SYSTEM_PROMPT = DEFAULT_SYSTEM_PROMPT
 
 # Strictly held-out evaluation sentences (never included verbatim in train/val/dpo)
-HOLDOUT_PROBES = set(HOLDOUT_REWRITES) | set(UNSEEN_CLAUDE_PROBES) | set(KEEP_PROBES)
+HOLDOUT_PROBES = (
+    set(HOLDOUT_REWRITES)
+    | set(UNSEEN_CLAUDE_PROBES)
+    | set(KEEP_PROBES)
+    | set(REALWORLD_STREAM_PROBES)
+)
 
 HIRAGANA_TARGET_RE = re.compile(
     r"(?:だいたい|いちばん|たとえば|かんたん|すこし"
@@ -719,6 +730,35 @@ CONTRASTIVE_KEEP = [
     "__LJACK_PH_0__ を設定しておくと、ロックを待ち続けて他のクエリを詰まらせる事態を防げます。",
     "事前にステージング環境で、本番に近いデータ量を使って所要時間を測っておくと安心です。",
     "MySQL を使っている場合や、値を計算で決める必要がある場合は、その前提に合わせて例を書き直すこともできます。",
+    # --- Disjunctive 「AかBを〜」 ("A or B") — must NEVER become 「AかをBを〜」 ---
+    "Redisの利用か __LJACK_PH_0__ を検討してください。",
+    "インデックスの追加かクエリの分割を検討してください。",
+    "スレッド数を減らすか __LJACK_PH_0__ の設定を検討します。",
+    "バッチサイズの縮小か並列数の制限を試してみてください。",
+    "環境変数か設定ファイルでタイムアウト値を指定してください。",
+    "キャッシュの無効化かTTLの短縮を選択します。",
+    "スケールアップかリードレプリカの追加を検討する必要があります。",
+    "非同期ジョブへの切り出しかキャッシュの導入を検討してください。",
+    # --- Degree/frequency qualifiers (ほぼ / 概ね / 通常) & negative topic particle 「必要はありません」 ---
+    "競合バグは単体テストではほぼ見つからないため、並行負荷テストが必要です。",
+    "タイミング依存の不具合は手動テストではほぼ再現しないため、自動テストで検証します。",
+    "このオーバーヘッドは通常のリクエストではほぼ無視できます。",
+    "全体のメモリ使用量は、概ね「ワーカー数 × 1プロセスのメモリ量」で見積もれます。",
+    "必要な接続数は、概ね「インスタンス数 × スレッド数」になります。",
+    "小規模な構成では、コネクション設定を手動で書き換える必要は通常ありません。",
+    "最新のフレームワークでは、再接続処理を手書きする必要は通常ありません。",
+    "通常の運用では、このパラメータを初期値から変更する必要はありません。",
+    "安定するまで旧バージョンの設定を残しておくと、問題発生時にすぐ切り戻せます。",
+    "動作確認が取れるまで古いワーカー定義を残しておくと、すぐに切り戻せます。",
+    # --- Concise noun-predicate sentences & cataphoric list-intro sentences ---
+    "最大の違いはメモリ管理モデルです。",
+    "一番の違いはロックの粒度です。",
+    "主な違いはイベントループの構造です。",
+    "両者の違いはトランザクションの扱い方です。",
+    "次のような、複数スレッドから同時に参照される状態を探します。",
+    "次のような、ロック競合を引き起こしやすいクエリを確認します。",
+    "以下のような、プロセス間で共有されるリソースを洗い出します。",
+    "具体的には、次のような設定項目を順番に確認してください。",
 ]
 
 # Explicit negative over-corrections for DPO so the model learns NOT to make known false-positive edits
@@ -741,7 +781,112 @@ CONTRASTIVE_BAD_EDITS = [
     ("ワーカー数(WEB_CONCURRENCY)はコア数に合わせて調整します。", "ワーカー数（WEB_CONCURRENCY）はコア数に合わせて調整します。"),
     ("自分の層で対処できない例外は再送出する", "自分の層で対処できない例外は再送出します。"),
     ("周辺 gem が puma のバージョンに上限を付けている", "周辺 gem が puma のバージョンに上限を付けています。"),
+    # Disjunctive 「AかBを」 false-positive double-accusative corruptions
+    ("Redisの利用か __LJACK_PH_0__ を検討してください。", "Redisを使うかを __LJACK_PH_0__ を検討してください。"),
+    ("インデックスの追加かクエリの分割を検討してください。", "インデックスを追加するかをクエリの分割を検討してください。"),
+    ("スレッド数を減らすか __LJACK_PH_0__ の設定を検討します。", "スレッド数を減らすかを __LJACK_PH_0__ の設定を検討します。"),
+    ("非同期ジョブへの切り出しかキャッシュの導入を検討してください。", "非同期ジョブへ切り出すかをキャッシュの導入を検討してください。"),
+    # Qualifier / particle / concise-sentence over-corrections observed in real-world testing
+    ("競合バグは単体テストではほぼ見つからないため、並行負荷テストが必要です。", "競合バグは単体テストでは見つからないため、並行負荷テストが必要です。"),
+    ("全体のメモリ使用量は、概ね「ワーカー数 × 1プロセスのメモリ量」で見積もれます。", "全体のメモリ使用量は、大体「ワーカー数 × 1プロセスのメモリ量」で見積もれます。"),
+    ("最新のフレームワークでは、再接続処理を手書きする必要は通常ありません。", "最新のフレームワークでは、再接続処理を手書きする必要が通常ありません。"),
+    ("小規模な構成では、コネクション設定を手動で書き換える必要は通常ありません。", "小規模な構成では、コネクション設定を手動で書き換える必要が通常ありません。"),
+    ("安定するまで旧バージョンの設定を残しておくと、問題発生時にすぐ切り戻せます。", "旧バージョンの設定を安定するまで残しておくと、問題発生時にすぐ切り戻せます。"),
+    ("最大の違いはメモリ管理モデルです。", "メモリ管理モデルが、最大の違いになります。"),
+    ("一番の違いはロックの粒度です。", "ロックの粒度が、一番の違いになります。"),
+    ("次のような、複数スレッドから同時に参照される状態を探します。", "複数スレッドから同時に参照される状態を探します。"),
+    ("以下のような、プロセス間で共有されるリソースを洗い出します。", "プロセス間で共有されるリソースを洗い出します。"),
 ]
+
+# Multi-sentence sliding-context training tuples: (context_lines, target_src, target_dst)
+CONTEXTUAL_CURATED_PAIRS = [
+    # Cross-sentence subject/noun deduplication + translationese cleanup
+    (
+        ["コネクションプールは起動時に一定数のDB接続を確保しておきます。"],
+        "そのため、コネクションプールではリクエストごとの接続確立コストを削減することができます。",
+        "そのため、リクエストごとの接続確立コストを減らせます。",
+    ),
+    (
+        ["まずはステージング環境に新しいワーカーをデプロイします。"],
+        "ステージング環境でエラーが出ないか確認してから、本番環境へ段階的に広げます。",
+        "エラーが出ないかを確認してから、本番環境へ段階的に展開します。",
+    ),
+    (
+        ["RedisのキャッシュTTLを300秒に設定しています。"],
+        "もしこのRedisのキャッシュTTLが長すぎると、古いデータが表示され続けるという問題が起きます。",
+        "このTTLが長すぎると、古いデータが表示され続ける問題が起きます。",
+    ),
+    (
+        ["バッチ処理では1回あたり1000件ずつレコードを更新します。"],
+        "バッチ処理の途中で失敗した場合、そのバッチ処理は未処理の行から再開することが可能です。",
+        "途中で失敗しても、未処理の行から再開できます。",
+    ),
+    (
+        ["ワーカー数を増やすと1プロセスあたりのメモリ消費が増加します。"],
+        "メモリアロケータの変更か __LJACK_PH_0__ の指定を検討してください。",
+        "メモリアロケータの変更か __LJACK_PH_0__ の指定を検討してください。",
+    ),
+    (
+        ["## アーキテクチャの違い"],
+        "最大の違いはメモリ管理モデルです。",
+        "最大の違いはメモリ管理モデルです。",
+    ),
+    (
+        ["## スレッド安全性の確認", "シングルスレッドでは隠れていた競合バグが並行実行で表面化することがあります。"],
+        "次のような、複数スレッドから同時に書き換えられる状態を探します。",
+        "次のような、複数スレッドから同時に書き換えられる状態を探します。",
+    ),
+    (
+        ["次のような、複数スレッドから同時に書き換えられる状態を探します。"],
+        "この種のバグは通常のテストではほぼ見つからないため、コードレビューと負荷試験を行う必要があります。",
+        "この種のバグは通常のテストではほぼ見つからないため、コードレビューと負荷試験が必要です。",
+    ),
+    (
+        ["全体の接続数は、概ね「サーバー台数 × ワーカー数 × プール数」になります。"],
+        "バックグラウンドワーカーの分も加えて、DBの上限に収まるか確認してください。",
+        "バックグラウンドワーカーの分も加えて、DBの上限に収まるかを確認してください。",
+    ),
+    (
+        ["最近のバージョンではフレームワーク側がフォーク後の再接続を自動で処理します。"],
+        "そのため、初期化フックで切断と再接続を手書きする必要は通常ありません。",
+        "そのため、初期化フックで切断と再接続を手書きする必要は通常ありません。",
+    ),
+    (
+        ["まずは1台のサーバーだけに新しい設定を反映して様子を見ます。"],
+        "安定するまで旧設定のファイルを残しておくと、問題が起きたときにすぐ切り戻すことができます。",
+        "安定するまで旧設定のファイルを残しておくと、問題が起きたときにすぐ切り戻せます。",
+    ),
+    (
+        ["スレッド数の最適値はアプリのI/O待ちの割合によって大きく変わります。"],
+        "スレッド数を増やしてスループットが伸びずレイテンシだけが悪化するなら、すこし減らしてみてください。",
+        "スレッド数を増やしてもスループットが伸びずレイテンシだけが悪化するなら、少し減らしてみてください。",
+    ),
+    (
+        ["## デッドロック対策", "更新順序が揃っていないトランザクションが並行して走ると競合が起きます。"],
+        "デッドロックは「完全にゼロにはできない」前提で、一番外側の層でリトライを行う設計にします。",
+        "デッドロックを完全にゼロにはできない前提で、一番外側の層でリトライする設計にします。",
+    ),
+    (
+        ["マイグレーションで新しいカラムを追加した直後は既存行の値が空になっています。"],
+        "アプリ側が nil でも動く状態になってからバックフィルを行い、その後に制約を付与することが推奨されます。",
+        "アプリ側が nil でも動く状態になってから既存データを補完し、その後に制約を付けるのが安全です。",
+    ),
+    (
+        ["ログ出力のフォーマットをJSON形式に変更しました。"],
+        "これによって、エラー監視ツールで特定のフィールドをかんたんに検索することが可能になります。",
+        "これにより、エラー監視ツールで特定のフィールドを簡単に検索できます。",
+    ),
+    (
+        ["外部APIのレスポンスが遅いとワーカーのスレッドが長時間ブロックされます。"],
+        "かならずタイムアウトを設定し、必要に応じて背景ジョブへ切り出すというアプローチを検討してください。",
+        "必ずタイムアウトを設定し、必要に応じてバックグラウンドジョブへの切り出しを検討してください。",
+    ),
+]
+
+
+def format_contextual_input(context_lines: list[str], target_src: str) -> str:
+    ctx = "\n".join(s.strip() for s in context_lines if s.strip())
+    return f"<context>\n{ctx}\n</context>\n<target>\n{target_src}\n</target>"
 
 
 def apply_structural_corruption(s: str, rng: random.Random) -> str:
@@ -905,21 +1050,52 @@ def main() -> None:
     train_curated = curated_r[35:]
     train_comp = comp_pairs[45:]
 
-    # Upsample hand-crafted curated rewrites x2 + compositional multi-aspect pairs x1
-    train_rewrites = train_curated * 2 + train_comp
+    # 3. Synthesize contextual (<context> + <target>) training examples (~35% of dataset)
+    #    so the model handles both standalone sentences and 1-2 sentence sliding context seamlessly.
+    clean_context_sentences = [
+        s for s in clean_pool if "__LJACK_PH_" not in s and len(s) <= 80 and s not in HOLDOUT_PROBES
+    ]
+    ctx_curated_pairs = []
+    ctx_leak_dpo = []
+    for ctx_lines, t_src, t_dst in CONTEXTUAL_CURATED_PAIRS:
+        if t_src in HOLDOUT_PROBES or t_dst in HOLDOUT_PROBES:
+            continue
+        formatted_src = format_contextual_input(ctx_lines, t_src)
+        ctx_curated_pairs.append((formatted_src, t_dst))
+        # Teach DPO never to echo <context> lines into the assistant output
+        leaked_out = f"{ctx_lines[-1]} {t_dst}"
+        ctx_leak_dpo.append((formatted_src, t_dst, leaked_out))
 
-    # 3. Idempotent keeps (`dst -> dst`) + boundary contrastive keeps (~18% keep ratio!)
+    ctx_synth_rewrites = []
+    for src, dst in train_curated:
+        n_ctx = 1 if rng.random() < 0.55 else 2
+        ctx_lines = rng.sample(clean_context_sentences, n_ctx)
+        formatted_src = format_contextual_input(ctx_lines, src)
+        ctx_synth_rewrites.append((formatted_src, dst))
+
+    # Balance ~55% standalone + ~45% contextual (<context> + <target>) so both 1st sentence and 2nd+ stream sentences excel
+    ctx_rewrites_only = [(s, d) for s, d in ctx_curated_pairs if not s.endswith(f"<target>\n{d}\n</target>")]
+    ctx_keeps_only = [(s, d) for s, d in ctx_curated_pairs if s.endswith(f"<target>\n{d}\n</target>")]
+    train_rewrites = train_curated + train_comp + ctx_rewrites_only * 3 + ctx_synth_rewrites
+
+    # 4. Idempotent keeps (`dst -> dst`) + boundary contrastive keeps + contextual keeps (~20% keep ratio!)
     idempotent_candidates = list(dict.fromkeys([d for _, d in train_curated if not HIRAGANA_TARGET_RE.search(d)]))
     rng.shuffle(idempotent_candidates)
     rng.shuffle(curated_k)
 
-    val_k = [(s, s) for s in curated_k[:12]] + [(s, s) for s in idempotent_candidates[:12]]
+    val_k = [(s, s) for s in curated_k[:12]] + [(s, s) for s in idempotent_candidates[:12]] + ctx_keeps_only[:2]
 
-    target_keep_count = int(len(train_rewrites) * 0.22)  # ~18% of total (0.22 / 1.22)
-    keep_from_contrastive = [(s, s) for s in curated_k[12:]] * 2
-    remaining_keep = max(40, target_keep_count - len(keep_from_contrastive))
-    keep_from_idempotent = [(s, s) for s in idempotent_candidates[12 : 12 + remaining_keep]]
-    train_keeps = keep_from_contrastive + keep_from_idempotent
+    ctx_synth_keeps = []
+    for keep_s in curated_k[12:]:
+        ctx_lines = rng.sample(clean_context_sentences, 1 if rng.random() < 0.6 else 2)
+        ctx_synth_keeps.append((format_contextual_input(ctx_lines, keep_s), keep_s))
+    for idem_s in idempotent_candidates[12:72]:
+        ctx_lines = rng.sample(clean_context_sentences, 1 if rng.random() < 0.6 else 2)
+        ctx_synth_keeps.append((format_contextual_input(ctx_lines, idem_s), idem_s))
+
+    keep_plain = [(s, s) for s in curated_k[12:]] + [(s, s) for s in idempotent_candidates[12:92]]
+    keep_ctx = ctx_keeps_only * 3 + ctx_synth_keeps
+    train_keeps = keep_plain + keep_ctx
 
     train_pairs = train_rewrites + train_keeps
     val_pairs = val_r + val_k
@@ -945,21 +1121,34 @@ def main() -> None:
     write_sft_jsonl(out_dir / "train.jsonl", train_pairs)
     write_sft_jsonl(out_dir / "val.jsonl", val_pairs)
 
-    # 4. Build DPO preference dataset (`dpo.jsonl`):
-    #    - Chosen = naturalized rewrite vs Rejected = passthrough source
+    # 5. Build DPO preference dataset (`dpo.jsonl`):
+    #    - Chosen = naturalized rewrite vs Rejected = passthrough source (both plain and contextual)
     #    - Chosen = full rewrite vs Rejected = partial single-issue fix
+    #    - Chosen = target-only output vs Rejected = leaked <context> + target output
     #    - Chosen = boundary keep vs Rejected = bad over-correction
     dpo_records = []
-    for src, dst in train_curated + train_comp[:350]:
+    for src, dst in train_curated + train_comp[:300]:
         dpo_records.append({"system": SYSTEM_PROMPT, "prompt": src, "chosen": dst, "rejected": src})
 
-    for src, full_dst, partial_dst in partial_dpo[:180]:
+    for formatted_src, dst in ctx_rewrites_only * 2 + ctx_synth_rewrites[:120]:
+        m_t = re.search(r"<target>\n(.*?)\n</target>", formatted_src, re.DOTALL)
+        raw_t = m_t.group(1) if m_t else formatted_src
+        if raw_t != dst:
+            dpo_records.append({"system": SYSTEM_PROMPT, "prompt": formatted_src, "chosen": dst, "rejected": raw_t})
+
+    for formatted_src, dst, leaked in ctx_leak_dpo * 2:
+        dpo_records.append({"system": SYSTEM_PROMPT, "prompt": formatted_src, "chosen": dst, "rejected": leaked})
+
+    for src, full_dst, partial_dst in partial_dpo[:160]:
         if src not in HOLDOUT_PROBES:
             dpo_records.append({"system": SYSTEM_PROMPT, "prompt": src, "chosen": full_dst, "rejected": partial_dst})
 
-    for keep_src, bad_dst in CONTRASTIVE_BAD_EDITS * 3:
+    for keep_src, bad_dst in CONTRASTIVE_BAD_EDITS * 2:
         if keep_src not in HOLDOUT_PROBES:
             dpo_records.append({"system": SYSTEM_PROMPT, "prompt": keep_src, "chosen": keep_src, "rejected": bad_dst})
+            ctx_lines = rng.sample(clean_context_sentences, 1 if rng.random() < 0.6 else 2)
+            ctx_prompt = format_contextual_input(ctx_lines, keep_src)
+            dpo_records.append({"system": SYSTEM_PROMPT, "prompt": ctx_prompt, "chosen": keep_src, "rejected": bad_dst})
 
     rng.shuffle(dpo_records)
     with (out_dir / "dpo.jsonl").open("w", encoding="utf-8") as f:

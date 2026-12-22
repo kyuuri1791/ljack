@@ -15,10 +15,14 @@ module Ljack
     #   nested fences where closing requires same char and >= opening length) and streams
     #   code block contents verbatim without rewriting.
     class StreamRewriter
-      def initialize(transformer:, delimiters: /[。！？\n]/, max_buffer_chars: 400)
+      MAX_CONTEXT_CHARS = 180
+
+      def initialize(transformer:, delimiters: /[。！？\n]/, max_buffer_chars: 400, context_sentences: 2)
         @transformer = transformer
         @delimiters = delimiters
         @max_buffer_chars = max_buffer_chars
+        @context_sentences = context_sentences.to_i
+        @accepts_context = transformer_accepts_context?(transformer)
         @parser = Parser.new
 
         # Per-block tracking: index => block_type ("text", "tool_use", "thinking", ...)
@@ -247,7 +251,11 @@ module Ljack
       def append_prose_char(index, ch)
         @buffer << ch
         if ch == "\n"
+          @consecutive_newlines += 1
+          @recent_sentences.clear if @consecutive_newlines >= 2
           @line_phase = :indent
+        elsif ch != "\r" && ch != " " && ch != "\t"
+          @consecutive_newlines = 0
         end
 
         if ch.match?(@delimiters) || @buffer.length >= @max_buffer_chars
@@ -371,11 +379,42 @@ module Ljack
           trailing = Regexp.last_match(2)
           return segment if body.strip.empty?
 
-          transformed = @transformer.call(body)
+          transformed = invoke_transformer(body)
+          record_context_sentence(transformed)
           "#{transformed}#{trailing}"
         else
-          @transformer.call(segment)
+          transformed = invoke_transformer(segment)
+          record_context_sentence(transformed)
+          transformed
         end
+      end
+
+      def invoke_transformer(body)
+        if @accepts_context && @context_sentences > 0 && !@recent_sentences.empty?
+          @transformer.call(body, context: @recent_sentences.dup)
+        else
+          @transformer.call(body)
+        end
+      end
+
+      def record_context_sentence(line)
+        return if @context_sentences <= 0
+
+        cleaned = line.to_s.strip
+        return if cleaned.length < 4 || cleaned.length > 140
+        return if cleaned.start_with?("|", "---", "***", "{", "[")
+
+        @recent_sentences << cleaned
+        @recent_sentences.shift while @recent_sentences.length > @context_sentences
+        while @recent_sentences.length > 1 && @recent_sentences.sum(&:length) > MAX_CONTEXT_CHARS
+          @recent_sentences.shift
+        end
+      end
+
+      def transformer_accepts_context?(callable)
+        return false unless callable.respond_to?(:parameters)
+
+        callable.parameters.any? { |type, name| type == :keyrest || ((type == :key || type == :keyreq) && name == :context) }
       end
 
       def emit_text_delta(index, text)
@@ -422,6 +461,8 @@ module Ljack
         @close_phase = :indent
         @close_buf = +""
         @close_count = 0
+        @recent_sentences = []
+        @consecutive_newlines = 0
         @active_text_index = nil
       end
     end

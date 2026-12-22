@@ -5,8 +5,8 @@ require_relative "test_helper"
 class ServerManagerTest < Minitest::Test
   def test_default_model_spec_uses_qwen3_4b_and_default_lora
     spec = Ljack::Llm::ServerManager.resolve_model_spec
-    assert_equal "Qwen3-4B-Instruct-2507-Q4_K_M.gguf", spec.filename
-    assert spec.local_path.end_with?("/models/Qwen3-4B-Instruct-2507-Q4_K_M.gguf")
+    assert_equal "Qwen3-4B-Instruct-2507-Q6_K.gguf", spec.filename
+    assert spec.local_path.end_with?("/models/Qwen3-4B-Instruct-2507-Q6_K.gguf")
     assert_equal Ljack::Llm::ServerManager::DEFAULT_LORA_ASSET, spec.default_lora_asset
     refute_nil spec.download_url
   end

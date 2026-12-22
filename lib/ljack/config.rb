@@ -22,6 +22,7 @@ module Ljack
                   :lora_repo,
                   :sentence_delimiters,
                   :max_buffer_chars,
+                  :context_sentences,
                   :log_rewrites,
                   :dump_corpus_path
 
@@ -40,6 +41,7 @@ module Ljack
       lora_repo: DEFAULT_LORA_REPO,
       sentence_delimiters: /[。！？\n]/,
       max_buffer_chars: 400,
+      context_sentences: 2,
       log_rewrites: false,
       dump_corpus_path: nil
     )
@@ -57,6 +59,7 @@ module Ljack
       @lora_repo = lora_repo
       @sentence_delimiters = sentence_delimiters
       @max_buffer_chars = max_buffer_chars
+      @context_sentences = context_sentences
       @log_rewrites = log_rewrites
       @dump_corpus_path = dump_corpus_path
     end

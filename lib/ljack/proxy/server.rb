@@ -99,9 +99,10 @@ module Ljack
         downstream_body = Protocol::HTTP::Body::Writable.new
 
         rewriter = Ljack::Sse::StreamRewriter.new(
-          transformer: ->(segment) { @pipeline.transform(segment) },
+          transformer: ->(segment, context: nil) { @pipeline.transform(segment, context: context) },
           delimiters: @config.sentence_delimiters,
-          max_buffer_chars: @config.max_buffer_chars
+          max_buffer_chars: @config.max_buffer_chars,
+          context_sentences: @config.context_sentences
         )
 
         Async::Task.current.async do

@@ -24,6 +24,8 @@ module Ljack
     REQUEST_ENDING_RE = /(?:ください|ましょう)[。！!]?\z/
     QUESTION_ENDING_RE = /(?:[？?]|(?:でしょうか|ますか|ですか)[。]?)\z/
     STUTTER_RE = /(.{2,12}?)\1/
+    DOUBLE_ACCUSATIVE_RE = /かを[^、。，．\n]{0,40}?を(?:[ぁ-んァ-ヶ一-龥]{1,10}(?:する|します|して|した|できる|できます|ください)|検討|確認|検証|選択|指定|使用|利用|設定|変更|追加|削除|実行|試)/
+    HEDGING_PRESERVE_RE = /(?:ほぼ|ほとんど|大体|大抵|概ね|あまり)/
     PUNCTUATION_ONLY_RE = /[、。,\s]/
     NUMBER_RE = /\d+(?:\.\d+)?/
     ASCII_TERM_RE = /[A-Za-z][A-Za-z0-9_.\-]{1,}/
@@ -42,7 +44,7 @@ module Ljack
       end
     end
 
-    def transform(text)
+    def transform(text, context: nil)
       return text if text.nil? || text.strip.empty?
       return text if structural_markdown_line?(text)
 
@@ -64,8 +66,10 @@ module Ljack
       # Skip non-Japanese prose (e.g., English changelogs, bare Markdown links) completely
       return text unless strip_placeholders(masked, placeholders).match?(JAPANESE_CHAR_RE)
 
+      effective_context = normalize_context(context)
+
       # Stage 2: Rewrite masked prose with the local LLM (or injected rewriter)
-      candidate = generate_candidate(masked)
+      candidate = generate_candidate(masked, effective_context)
       rejection_reason = guard_rejection_reason(candidate, masked, placeholders)
       rewritten = rejection_reason.nil? ? candidate : masked
 
@@ -85,7 +89,7 @@ module Ljack
         end
       end
 
-      append_corpus_dump(text, candidate_text, final_text, rejection_reason) if @config.dump_corpus_path
+      append_corpus_dump(text, candidate_text, final_text, rejection_reason, effective_context) if @config.dump_corpus_path
 
       final_text
     end
@@ -105,15 +109,34 @@ module Ljack
       return true if stripped.match?(HORIZONTAL_RULE_RE)
       return true if stripped.match?(TABLE_ROW_RE)
       return true if stripped.count("|") >= 2
+      return true if json_payload_line?(stripped)
 
       false
     end
 
-    def generate_candidate(masked)
+    def json_payload_line?(stripped)
+      return false unless (stripped.start_with?("{") && stripped.end_with?("}")) ||
+                          (stripped.start_with?("[") && stripped.end_with?("]"))
+
+      parsed = JSON.parse(stripped)
+      parsed.is_a?(Hash) || parsed.is_a?(Array)
+    rescue JSON::ParserError
+      false
+    end
+
+    def normalize_context(context)
+      max_n = @config.context_sentences.to_i
+      return nil if max_n <= 0 || context.nil?
+
+      lines = Array(context).map { |s| s.to_s.strip }.reject(&:empty?).last(max_n)
+      lines.empty? ? nil : lines
+    end
+
+    def generate_candidate(masked, context = nil)
       if @rewriter
-        @rewriter.call(masked)
+        @rewriter.arity == 1 ? @rewriter.call(masked) : @rewriter.call(masked, context)
       elsif @llm_client
-        @llm_client.generate(masked)
+        @llm_client.generate(masked, context: context)
       else
         masked
       end
@@ -167,6 +190,16 @@ module Ljack
       # Reject newly introduced stutter / phrase repetition (e.g. 「ことがあることが」「ですです」)
       return :new_stutter if has_new_stutter?(clean_candidate, clean_masked)
 
+      # Reject ungrammatical double-accusative corruption of disjunctive 「AかBを検討」 -> 「AかをBを検討」
+      if !clean_masked.match?(DOUBLE_ACCUSATIVE_RE) && clean_candidate.match?(DOUBLE_ACCUSATIVE_RE)
+        return :double_accusative
+      end
+
+      # Prevent silently dropping degree qualifier 「ほぼ」 into an absolute statement
+      if clean_masked.include?("ほぼ") && !clean_candidate.match?(HEDGING_PRESERVE_RE)
+        return :qualifier_dropped
+      end
+
       # Reject degenerate empty/severe-truncation or runaway outputs
       return :too_short if masked.length >= 12 && candidate.length < (masked.length * 0.3)
       return :too_long if candidate.length > (masked.length * 2.5 + 32)
@@ -192,11 +225,12 @@ module Ljack
       end
     end
 
-    def append_corpus_dump(input_text, candidate_text, final_text, rejection_reason)
+    def append_corpus_dump(input_text, candidate_text, final_text, rejection_reason, context = nil)
       path = File.expand_path(@config.dump_corpus_path)
       FileUtils.mkdir_p(File.dirname(path))
       record = {
         input: input_text,
+        context: context,
         candidate: candidate_text,
         output: final_text,
         guard: (rejection_reason || :ok).to_s

@@ -243,4 +243,30 @@ class PipelineTest < Minitest::Test
       assert_equal "numbers_changed", records[0]["guard"]
     end
   end
+
+  def test_bypasses_json_payloads_and_guards_double_accusative_and_hedging_drop
+    calls = []
+    stub_rewriter = lambda do |s, ctx|
+      calls << [s, ctx]
+      case s
+      when /jemalloc/
+        "jemallocを使うかを__LJACK_PH_0__を検討してください。"
+      when /ほぼ見つからない/
+        "この種の不具合は通常のテストでは見つからないため、負荷テストが必要です。"
+      else
+        s
+      end
+    end
+    pipeline = Ljack::Pipeline.new(Ljack::Config.new, rewriter: stub_rewriter)
+
+    json_title = '{"title":"UnicornからPumaへの移行"}'
+    assert_equal json_title, pipeline.transform(json_title)
+    assert_empty calls, "JSON object payloads must bypass the LLM completely"
+
+    disjunctive = "jemallocの利用か`MALLOC_ARENA_MAX=2`を検討してください。"
+    assert_equal disjunctive, pipeline.transform(disjunctive)
+
+    hedged = "この種の不具合は通常のテストではほぼ見つからないため、負荷テストが必要です。"
+    assert_equal hedged, pipeline.transform(hedged)
+  end
 end

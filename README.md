@@ -30,7 +30,7 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:8787 claude
 
 ## モデル・オプション
 
-デフォルトでは `Qwen3-4B-Instruct-2507 (Q4_K_M)` + 専用 LoRA アダプタを使用します。任意のローカル GGUF モデルや LoRA に差し替えることもできます。
+デフォルトでは `Qwen3-4B-Instruct-2507 (Q6_K)` + 専用 LoRA アダプタを使用し、ストリーミング中の直前 2 文を前文脈（`<context>`）として参照しながら 1 文ずつ校正します。任意のローカル GGUF モデルや LoRA に差し替えることもできます。
 
 ```bash
 ljack serve --model /path/to/model.gguf --lora /path/to/lora.gguf
@@ -76,11 +76,11 @@ Claude Code (ANTHROPIC_BASE_URL=http://127.0.0.1:8787)
        │
        ▼
   [Ljack::Pipeline]
-    ├─ Stage 1: Markdown 接頭辞・インデント分離（見出し・テーブル・水平線スキップ）・インラインコード/URL マスキング
+    ├─ Stage 1: Markdown 接頭辞・インデント分離（見出し・テーブル・水平線・JSON ペイロードはスキップ）・インラインコード/URL マスキング
     ├─ Stage 2: Ljack::Llm::Client → ローカル llama-server（Metal / CUDA）
-    │    • Qwen3-4B-Instruct-2507 (Q4_K_M) + 専用 LoRA アダプタ
-    │    • システムプロンプト KV キャッシュ再利用 + n-gram 推測デコード（ngram-simple）
-    └─ Stage 3: 出力整合性ガード（プレースホルダ・英字技術語・数値・文末否定・常体/敬体・依頼/疑問・反復検知）＋復元
+    │    • Qwen3-4B-Instruct-2507 (Q6_K) + 専用 LoRA アダプタ
+    │    • 直前 1〜2 文のスライディング前文脈参照 + システムプロンプト KV キャッシュ再利用 + n-gram 推測デコード
+    └─ Stage 3: 出力整合性ガード（プレースホルダ・英字技術語・数値・文末極性・常体/敬体・依頼/疑問・二重助詞・程度副詞・反復検知）＋復元
 ```
 
 ## テスト・動作確認

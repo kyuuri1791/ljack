@@ -51,7 +51,13 @@ class ProxyE2eTest < Minitest::Test
           user_text = payload["messages"].last["content"].sub(/\A\/no_think\n/, "")
           llm_calls << user_text
 
-          rewritten = user_text
+          target_text = if user_text =~ /<target>\n(.*?)\n<\/target>/m
+                          Regexp.last_match(1)
+                        else
+                          user_text
+                        end
+
+          rewritten = target_text
             .sub("重要な点として、", "")
             .sub("を使用することができます", "を使えます")
             .sub("を行う必要があります", "が必要です")

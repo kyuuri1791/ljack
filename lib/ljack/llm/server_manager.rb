@@ -12,16 +12,16 @@ module Ljack
   module Llm
     # Manages the local `llama-server` subprocess (Apple Silicon Metal / NVIDIA CUDA)
     # and explicit asset downloads under `~/.cache/ljack/`:
-    #   - `ljack setup` explicitly downloads llama-server, Qwen3-4B-Instruct-2507 (Q4_K_M),
+    #   - `ljack setup` explicitly downloads llama-server, Qwen3-4B-Instruct-2507 (Q6_K),
     #     and the fine-tuned ljack LoRA adapter
     #   - `ljack serve` / `transform` never download anything automatically; they run strictly offline
     #     from local files (`-m <path> --lora <path>`)
     class ServerManager
       ModelSpec = Struct.new(:filename, :download_url, :local_path, :label, :default_lora_asset, keyword_init: true)
 
-      DEFAULT_MODEL_FILENAME = "Qwen3-4B-Instruct-2507-Q4_K_M.gguf"
-      DEFAULT_MODEL_URL = "https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/main/Qwen3-4B-Instruct-2507-Q4_K_M.gguf"
-      DEFAULT_MODEL_LABEL = "Qwen3-4B-Instruct-2507 (Q4_K_M, ~2.3GB)"
+      DEFAULT_MODEL_FILENAME = "Qwen3-4B-Instruct-2507-Q6_K.gguf"
+      DEFAULT_MODEL_URL = "https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/main/Qwen3-4B-Instruct-2507-Q6_K.gguf"
+      DEFAULT_MODEL_LABEL = "Qwen3-4B-Instruct-2507 (Q6_K, ~3.1GB)"
       DEFAULT_LORA_ASSET = "ljack-qwen3-4b-lora.gguf"
 
       CTX_SIZE = 1024
