@@ -14,6 +14,8 @@ module Ljack
   class Pipeline
     MARKDOWN_PREFIX_RE = /\A([ \t]*(?:\#{1,6}[ \t]+|[-*+][ \t]+|\d+\.[ \t]+|>[ \t]+|[→⇒▶▸・][ \t]+)|[ \t]+)/
     HEADING_PREFIX_RE = /\A[ \t]*\#{1,6}[ \t]+/
+    TOPIC_LABEL_RE = /\A(\*\*[^*\n、。，．！？!?]{1,35}:\*\*[ \t]+|[^:：\n、。，．！？!?]{1,35}(?:(?::[ \t]+)|(?:：[ \t]*)))/
+    SENTENCE_PREDICATE_LABEL_RE = /(?:です|ます|でした|ました|ません|ください|でしょう)\z/
     TABLE_ROW_RE = /\A[ \t]*\||\|[ \t]*\z|\A[ \t]*:?-{2,}:?[ \t]*(?:\|[ \t]*:?-{2,}:?[ \t]*)+\z/
     HORIZONTAL_RULE_RE = /\A[ \t]*(?:[-*_][ \t]*){3,}\z/
     JAPANESE_CHAR_RE = /[ぁ-んァ-ヶ一-龥]/
@@ -25,6 +27,9 @@ module Ljack
     QUESTION_ENDING_RE = /(?:[？?]|(?:でしょうか|ますか|ですか)[。]?)\z/
     STUTTER_RE = /(.{2,12}?)\1/
     DOUBLE_ACCUSATIVE_RE = /かを[^、。，．\n]{0,40}?を(?:[ぁ-んァ-ヶ一-龥]{1,10}(?:する|します|して|した|できる|できます|ください)|検討|確認|検証|選択|指定|使用|利用|設定|変更|追加|削除|実行|試)/
+    BROKEN_ACCUSATIVE_REQUIRED_RE = /を(?:見直し|確認|検証|更新|設定|変更|修正|調査|調整|削除|追加|作成|検討|対策|対応|移行|導入|実装|再起動|初期化)が(?:必要|必須|重要|不可欠)/
+    BROKEN_OKURIGANA_RE = /[書聞描置働防稼泳急呼運遊学読飲休進組住試押貸示使買扱洗従伴](?:る|れる|られる)/
+    DOUBLE_POTENTIAL_RE = /(?:使える|書ける|読める|動かせる|減らせる|防げる|試せる|選べる|作れる|見つけられる|調べられる|直せる|変えられる|消せる|止められる|省ける|避けられる|抑えられる)こと[がもは]でき/
     HEDGING_PRESERVE_RE = /(?:ほぼ|ほとんど|大体|大抵|概ね|あまり)/
     PUNCTUATION_ONLY_RE = /[、。,\s]/
     NUMBER_RE = /\d+(?:\.\d+)?/
@@ -58,6 +63,15 @@ module Ljack
       end
 
       return text if md_prefix.match?(HEADING_PREFIX_RE)
+
+      # Preserve leading topic/item labels such as "1. 自作の負荷試験ツール: ..." or "- **注意点**: ..."
+      label_prefix, rest_body = split_topic_label_prefix(body)
+      if label_prefix
+        md_prefix = "#{md_prefix}#{label_prefix}"
+        body = rest_body
+        return text if body.strip.empty?
+      end
+
       return text if body.strip.length < MIN_PROSE_CHARS
 
       # Stage 1: Mask inline code / URLs
@@ -122,6 +136,32 @@ module Ljack
       parsed.is_a?(Hash) || parsed.is_a?(Array)
     rescue JSON::ParserError
       false
+    end
+
+    def split_topic_label_prefix(body)
+      return [nil, body] unless body =~ TOPIC_LABEL_RE
+
+      raw_label = Regexp.last_match(1)
+      rest = body[raw_label.length..]
+      core = raw_label.sub(/(?::\*\*[ \t]+|:[ \t]+|：[ \t]*)\z/, "").gsub("**", "").strip
+      return [nil, body] if core.empty?
+      return [nil, body] if core.match?(/\Ahttps?\z/i)
+      return [nil, body] if core.match?(SENTENCE_PREDICATE_LABEL_RE)
+      return [nil, body] unless balanced_inline_delimiters?(raw_label)
+
+      [raw_label, rest]
+    end
+
+    def balanced_inline_delimiters?(str)
+      return false unless str.count("`").even?
+      return false unless str.count('"').even?
+      return false unless str.scan("**").length.even?
+      return false unless str.count("(") == str.count(")")
+      return false unless str.count("（") == str.count("）")
+      return false unless str.count("[") == str.count("]")
+      return false unless str.count("「") == str.count("」")
+
+      true
     end
 
     def normalize_context(context)
@@ -193,6 +233,20 @@ module Ljack
       # Reject ungrammatical double-accusative corruption of disjunctive 「AかBを検討」 -> 「AかをBを検討」
       if !clean_masked.match?(DOUBLE_ACCUSATIVE_RE) && clean_candidate.match?(DOUBLE_ACCUSATIVE_RE)
         return :double_accusative
+      end
+
+      # Reject particle blend 「Xの見直しが必要です」 -> 「Xを見直しが必要です」
+      if !clean_masked.match?(BROKEN_ACCUSATIVE_REQUIRED_RE) && clean_candidate.match?(BROKEN_ACCUSATIVE_REQUIRED_RE)
+        return :broken_case_particle
+      end
+
+      # Reject impossible Godan verb okurigana blends (e.g. 「書くこともできます」 -> 「書ることもできます」)
+      # and double-potential blends (e.g. 「使えることができます」)
+      if !clean_masked.match?(BROKEN_OKURIGANA_RE) && clean_candidate.match?(BROKEN_OKURIGANA_RE)
+        return :broken_okurigana
+      end
+      if !clean_masked.match?(DOUBLE_POTENTIAL_RE) && clean_candidate.match?(DOUBLE_POTENTIAL_RE)
+        return :double_potential
       end
 
       # Prevent silently dropping degree qualifier 「ほぼ」 into an absolute statement

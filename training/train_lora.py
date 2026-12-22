@@ -383,7 +383,7 @@ def parse_args():
     parser.add_argument("--grad-accum", type=int, default=8, help="Gradient accumulation steps")
     parser.add_argument("--lr", type=float, default=2e-4, help="SFT peak learning rate")
     parser.add_argument("--diff-weight", type=float, default=4.0, help="Loss weight multiplier on edited/inserted tokens during SFT")
-    parser.add_argument("--dpo-epochs", type=int, default=1, help="DPO epochs after SFT (0 to disable)")
+    parser.add_argument("--dpo-epochs", type=int, default=0, help="Optional DPO epochs after SFT (0 by default to avoid forced-edit overcorrection)")
     parser.add_argument("--dpo-batch-size", type=int, default=1, help="DPO pairs per micro-batch (each pair = 2 sequences)")
     parser.add_argument("--dpo-lr", type=float, default=8e-6, help="DPO peak learning rate")
     parser.add_argument("--dpo-beta", type=float, default=0.2, help="DPO inverse temperature beta")

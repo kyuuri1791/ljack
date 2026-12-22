@@ -253,6 +253,12 @@ class PipelineTest < Minitest::Test
         "jemallocを使うかを__LJACK_PH_0__を検討してください。"
       when /ほぼ見つからない/
         "この種の不具合は通常のテストでは見つからないため、負荷テストが必要です。"
+      when /logrotateの見直し/
+        "同じシグナルでも意味が異なるため、デプロイスクリプトやsystemd、logrotateを見直しが必要です。"
+      when /最小構成を書くことも/
+        "それに合わせて最小構成を書ることもできます。"
+      when /共有して使うことも/
+        "同じ設定を共有して使えることもできます。"
       else
         s
       end
@@ -268,5 +274,47 @@ class PipelineTest < Minitest::Test
 
     hedged = "この種の不具合は通常のテストではほぼ見つからないため、負荷テストが必要です。"
     assert_equal hedged, pipeline.transform(hedged)
+
+    nominal_req = "同じシグナルでも意味が異なるため、デプロイスクリプトやsystemd、logrotateの見直しが必要です。"
+    assert_equal nominal_req, pipeline.transform(nominal_req)
+
+    okurigana = "それに合わせて最小構成を書くこともできます。"
+    assert_equal okurigana, pipeline.transform(okurigana)
+
+    double_pot = "同じ設定を共有して使うこともできます。"
+    assert_equal double_pot, pipeline.transform(double_pot)
+  end
+
+  def test_preserves_colon_topic_labels_without_splitting_inside_parens_or_code
+    seen_inputs = []
+    stub_rewriter = lambda do |s|
+      seen_inputs << s
+      s.sub("自作の負荷試験ツール", "勝手に変更")
+       .sub("を使用することができます", "を使えます")
+       .sub("使用することができます", "使えます")
+       .sub("を変更することができます", "を変更できます")
+    end
+    pipeline = Ljack::Pipeline.new(Ljack::Config.new, rewriter: stub_rewriter)
+
+    item1 = "1. 自作の負荷試験ツール: ローカルのサーバーに数千の接続を張って使用することができます。"
+    assert_equal(
+      "1. 自作の負荷試験ツール: ローカルのサーバーに数千の接続を張って使えます。",
+      pipeline.transform(item1)
+    )
+    assert_equal "ローカルのサーバーに数千の接続を張って使用することができます。", seen_inputs.last
+
+    bold_item = "- **スレッド安全性**: クラス変数を使用することができます。"
+    assert_equal "- **スレッド安全性**: クラス変数を使えます。", pipeline.transform(bold_item)
+
+    bold_colon_inside = "- **スレッド安全性:** クラス変数を使用することができます。"
+    assert_equal "- **スレッド安全性:** クラス変数を使えます。", pipeline.transform(bold_colon_inside)
+
+    # Must NOT split on ": " inside parentheses or inline code
+    in_parens = "設定（例: 本番環境）を変更することができます。"
+    assert_equal "設定（例: 本番環境）を変更できます。", pipeline.transform(in_parens)
+    assert_equal "設定（例: 本番環境）を変更することができます。", seen_inputs.last
+
+    in_code = "`foo: bar` を使用することができます。"
+    assert_equal "`foo: bar` を使えます。", pipeline.transform(in_code)
   end
 end

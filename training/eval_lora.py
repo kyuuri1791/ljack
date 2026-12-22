@@ -159,6 +159,8 @@ KEEP_PROBES = [
 INLINE_CODE_RE = re.compile(r"`+[^`]+`+")
 URL_RE = re.compile(r"https?://[^\s\)\]>」』】]+")
 MARKDOWN_PREFIX_RE = re.compile(r"\A([ \t]*(?:\#{1,6}[ \t]+|[-*+][ \t]+|\d+\.[ \t]+|>[ \t]+|[→⇒▶▸・][ \t]+)|[ \t]+)")
+TOPIC_LABEL_RE = re.compile(r"\A(\*\*[^*\n、。，．！？!?]{1,35}:\*\*[ \t]+|[^:：\n、。，．！？!?]{1,35}(?:(?::[ \t]+)|(?:：[ \t]*)))")
+SENTENCE_PREDICATE_LABEL_RE = re.compile(r"(?:です|ます|でした|ました|ません|ください|でしょう)\Z")
 ASCII_TERM_RE = re.compile(r"[A-Za-z][A-Za-z0-9_.\-]{1,}")
 NUMBER_RE = re.compile(r"\d+(?:\.\d+)?")
 NEGATION_RE = re.compile(r"(?:ない|ません|できません|できない|ありません|禁止|不可|不要|非対応|無効)(?:[。！!？?]|です|か|が|の|ので|ため|よ|ね|\Z)")
@@ -172,6 +174,13 @@ PUNCTUATION_ONLY_RE = re.compile(r"[、。,\s]")
 STUTTER_RE = re.compile(r"(.{2,12}?)\1")
 DOUBLE_ACCUSATIVE_RE = re.compile(
     r"かを[^、。，．\n]{0,40}?を(?:[ぁ-んァ-ヶ一-龥]{1,10}(?:する|します|して|した|できる|できます|ください)|検討|確認|検証|選択|指定|使用|利用|設定|変更|追加|削除|実行|試)"
+)
+BROKEN_ACCUSATIVE_REQUIRED_RE = re.compile(
+    r"を(?:見直し|確認|検証|更新|設定|変更|修正|調査|調整|削除|追加|作成|検討|対策|対応|移行|導入|実装|再起動|初期化)が(?:必要|必須|重要|不可欠)"
+)
+BROKEN_OKURIGANA_RE = re.compile(r"[書聞描置働防稼泳急呼運遊学読飲休進組住試押貸示使買扱洗従伴](?:る|れる|られる)")
+DOUBLE_POTENTIAL_RE = re.compile(
+    r"(?:使える|書ける|読める|動かせる|減らせる|防げる|試せる|選べる|作れる|見つけられる|調べられる|直せる|変えられる|消せる|止められる|省ける|避けられる|抑えられる)こと[がもは]でき"
 )
 HEDGING_PRESERVE_RE = re.compile(r"(?:ほぼ|ほとんど|大体|大抵|概ね|あまり)")
 THINK_BLOCK_RE = re.compile(r"\A<think>.*?</think>\s*", re.DOTALL)
@@ -293,6 +302,12 @@ def validate_output(candidate: str, masked: str, placeholders: list[str], legacy
     if not legacy_guards:
         if not DOUBLE_ACCUSATIVE_RE.search(cm) and DOUBLE_ACCUSATIVE_RE.search(cc):
             return False, "double_accusative"
+        if not BROKEN_ACCUSATIVE_REQUIRED_RE.search(cm) and BROKEN_ACCUSATIVE_REQUIRED_RE.search(cc):
+            return False, "broken_case_particle"
+        if not BROKEN_OKURIGANA_RE.search(cm) and BROKEN_OKURIGANA_RE.search(cc):
+            return False, "broken_okurigana"
+        if not DOUBLE_POTENTIAL_RE.search(cm) and DOUBLE_POTENTIAL_RE.search(cc):
+            return False, "double_potential"
         if "ほぼ" in cm and not HEDGING_PRESERVE_RE.search(cc):
             return False, "qualifier_dropped"
 
@@ -358,6 +373,28 @@ def is_json_payload(text: str) -> bool:
         return False
 
 
+def split_topic_label_prefix(body: str):
+    m = TOPIC_LABEL_RE.match(body)
+    if not m:
+        return "", body
+    raw = m.group(1)
+    rest = body[len(raw) :]
+    core = re.sub(r"(?::\*\*[ \t]+|:[ \t]+|：[ \t]*)\Z", "", raw).replace("**", "").strip()
+    if not core or re.match(r"\Ahttps?\Z", core, re.IGNORECASE) or SENTENCE_PREDICATE_LABEL_RE.search(core):
+        return "", body
+    if (
+        raw.count("`") % 2 != 0
+        or raw.count('"') % 2 != 0
+        or len(re.findall(r"\*\*", raw)) % 2 != 0
+        or raw.count("(") != raw.count(")")
+        or raw.count("（") != raw.count("）")
+        or raw.count("[") != raw.count("]")
+        or raw.count("「") != raw.count("」")
+    ):
+        return "", body
+    return raw, rest
+
+
 def run_pipeline_sim(port: int, system_prompt: str, text: str, legacy_guards: bool, context: list[str] | None = None):
     if is_json_payload(text):
         return text, text, "skipped_json"
@@ -365,6 +402,11 @@ def run_pipeline_sim(port: int, system_prompt: str, text: str, legacy_guards: bo
     m = MARKDOWN_PREFIX_RE.match(text)
     md_prefix = m.group(1) if m else ""
     body = text[len(md_prefix) :]
+    if not legacy_guards:
+        lbl, rest = split_topic_label_prefix(body)
+        if lbl:
+            md_prefix = f"{md_prefix}{lbl}"
+            body = rest
     if len(body.strip()) < 10:
         return text, text, "skipped_short"
 
