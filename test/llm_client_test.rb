@@ -71,6 +71,56 @@ class LlmClientTest < Minitest::Test
     assert_equal 2, received_payloads.length
     assert received_payloads[0]["cache_prompt"]
     assert received_payloads[1]["cache_prompt"]
+    assert_equal({ "143617" => 0.4 }, received_payloads[0]["logit_bias"])
+    assert_equal "<target>\n設定を変更することができます。\n</target>", received_payloads[0]["messages"].last["content"]
+  end
+
+  def test_keep_marker_rewrite_prefix_and_logit_bias
+    port = allocate_port
+    llm_url = "http://127.0.0.1:#{port}/v1"
+    received_payloads = []
+
+    Async do |task|
+      ep = Async::HTTP::Endpoint.parse("http://127.0.0.1:#{port}")
+      server = Async::HTTP::Server.for(llm_ep = ep) do |req|
+        body = JSON.parse(req.body.join)
+        received_payloads << body
+        user_msg = body["messages"].last["content"]
+        reply = if user_msg.include?("すでに自然") || user_msg.include?("✓")
+                  "✓"
+                else
+                  "→この引数で上限を指定します。"
+                end
+
+        Protocol::HTTP::Response[
+          200,
+          { "content-type" => "application/json" },
+          [JSON.generate("choices" => [{ "message" => { "content" => reply } }])]
+        ]
+      end
+
+      server_task = task.async { llm_ep && server.run }
+      sleep(0.05)
+
+      client = Ljack::Llm::Client.new(Ljack::Config.new(llm_url: llm_url, rewrite_bias: 1.25))
+      begin
+        kept = client.generate("これはすでに自然な技術日本語です。")
+        assert_equal "これはすでに自然な技術日本語です。", kept
+
+        rewritten = client.generate("この引数は上限を指定するために使用されます。")
+        assert_equal "この引数で上限を指定します。", rewritten
+
+        with_check = client.generate("チェック項目 ✓ は完了しています。")
+        assert_equal "チェック項目 ✓ は完了しています。", with_check
+      ensure
+        client.shutdown
+        server_task.stop
+      end
+    end
+
+    assert_equal({ "143617" => -1.25 }, received_payloads[0]["logit_bias"])
+    assert_equal({ "143617" => -1.25 }, received_payloads[1]["logit_bias"])
+    assert_nil received_payloads[2]["logit_bias"], "Must omit logit_bias when source text itself contains ✓"
   end
 
   def test_returns_nil_on_connection_error_so_pipeline_falls_back

@@ -6,6 +6,7 @@ module Ljack
     DEFAULT_UPSTREAM_URL = "https://api.anthropic.com"
     DEFAULT_MAX_TOKENS = 160
     DEFAULT_LLM_TIMEOUT = 15.0
+    DEFAULT_REWRITE_BIAS = -0.4
     DEFAULT_LORA_REPO = "kyuuri1791/ljack"
 
     attr_accessor :listen_url,
@@ -14,6 +15,7 @@ module Ljack
                   :llm_model,
                   :llm_timeout,
                   :max_tokens,
+                  :rewrite_bias,
                   :system_prompt,
                   :llama_server_bin,
                   :llama_port,
@@ -33,6 +35,7 @@ module Ljack
       llm_model: nil,
       llm_timeout: DEFAULT_LLM_TIMEOUT,
       max_tokens: DEFAULT_MAX_TOKENS,
+      rewrite_bias: DEFAULT_REWRITE_BIAS,
       system_prompt: nil,
       llama_server_bin: nil,
       llama_port: nil,
@@ -51,6 +54,7 @@ module Ljack
       @llm_model = llm_model
       @llm_timeout = llm_timeout
       @max_tokens = max_tokens
+      @rewrite_bias = rewrite_bias.to_f
       @system_prompt = system_prompt
       @llama_server_bin = llama_server_bin
       @llama_port = llama_port

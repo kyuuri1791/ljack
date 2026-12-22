@@ -16,12 +16,20 @@ class PipelineTest < Minitest::Test
     calls = []
     stub_rewriter = lambda do |s|
       calls << s
-      s.sub("を使用することができます", "を使えます").sub("を行う必要があります", "が必要です")
+      s.sub("を使用することができます", "を使えます")
+       .sub("を行う必要があります", "が必要です")
+       .sub("を使用する必要があるのか", "を使う必要があるのか。")
     end
     pipeline = Ljack::Pipeline.new(Ljack::Config.new, rewriter: stub_rewriter)
 
     assert_equal "## 書き方の例", pipeline.transform("## 書き方の例")
-    assert_empty calls, "Headings must bypass the rewriter"
+    assert_empty calls, "Short noun headings must bypass the rewriter"
+
+    # Long clause-like headings (>= 12 chars) ARE naturalized while stripping any trailing period
+    assert_equal(
+      "### なぜこの設定を使う必要があるのか",
+      pipeline.transform("### なぜこの設定を使用する必要があるのか")
+    )
 
     assert_equal "- この機能を使えます。", pipeline.transform("- この機能を使用することができます。")
     assert_equal "1. 設定が必要です。", pipeline.transform("1. 設定を行う必要があります。")
@@ -336,5 +344,122 @@ class PipelineTest < Minitest::Test
 
     in_code = "`foo: bar` を使用することができます。"
     assert_equal "`foo: bar` を使えます。", pipeline.transform(in_code)
+  end
+
+  def test_allows_idiomatic_one_naturalization_while_blocking_real_numeric_drops
+    rewriter = lambda do |s|
+      case s
+      when /1つの原因/ then "原因の一つとして、キャッシュの不整合があります。"
+      when /1つのアプローチ/ then "非同期キューへ切り出す方法もあります。"
+      when /1度キャッシュ/ then "一度キャッシュを削除してから再起動します。"
+      when /1スレッド/ then "スレッドで順番にリクエストを処理します。"
+      when /1秒/ then "タイムアウトは秒に設定されています。"
+      else s
+      end
+    end
+    pipeline = Ljack::Pipeline.new(Ljack::Config.new, rewriter: rewriter)
+
+    assert_equal(
+      "原因の一つとして、キャッシュの不整合があります。",
+      pipeline.transform("1つの原因として、キャッシュの不整合があります。")
+    )
+    assert_equal(
+      "非同期キューへ切り出す方法もあります。",
+      pipeline.transform("1つのアプローチとして、非同期キューへ切り出す方法もあります。")
+    )
+    assert_equal(
+      "一度キャッシュを削除してから再起動します。",
+      pipeline.transform("1度キャッシュを削除してから再起動します。")
+    )
+
+    # Genuine numeric "1" units (1スレッド, 1秒) must still be strictly protected
+    assert_equal(
+      "1スレッドで順番にリクエストを処理します。",
+      pipeline.transform("1スレッドで順番にリクエストを処理します。")
+    )
+    assert_equal(
+      "タイムアウトは1秒に設定されています。",
+      pipeline.transform("タイムアウトは1秒に設定されています。")
+    )
+  end
+
+  def test_context_ascii_dedup_clause_accusative_and_prevent_polarity
+    rewriter = lambda do |s, _ctx = nil|
+      case s
+      when /古いPIDファイル/ then "古いPIDファイルが残っているため、デーモンを再起動できません。"
+      when /アクセストークンの生存確認/ then "アクセストークンが有効かを確認してからAPIを呼び出します。"
+      when /もしこのRedisのキャッシュTTL/ then "このTTLが長すぎると、古いデータが表示され続ける問題が起きます。"
+      when /ロック待ち。\z/ then "主なボトルネックはディスクI/Oとロック待ちです。"
+      else s
+      end
+    end
+    pipeline = Ljack::Pipeline.new(Ljack::Config.new, rewriter: rewriter)
+
+    assert_equal(
+      "古いPIDファイルが残っているため、デーモンを再起動できません。",
+      pipeline.transform("古いPIDファイルが残っているという事実がデーモンの再起動を妨げています。")
+    )
+    assert_equal(
+      "アクセストークンが有効かを確認してからAPIを呼び出します。",
+      pipeline.transform("アクセストークンの生存確認を行ってからAPIを呼び出します。")
+    )
+    # Dropping "Redis" is permitted ONLY when "Redis" was already established in prior context
+    assert_equal(
+      "もしこのRedisのキャッシュTTLが長すぎると、古いデータが表示され続けるという問題が起きます。",
+      pipeline.transform("もしこのRedisのキャッシュTTLが長すぎると、古いデータが表示され続けるという問題が起きます。")
+    )
+    assert_equal(
+      "このTTLが長すぎると、古いデータが表示され続ける問題が起きます。",
+      pipeline.transform(
+        "もしこのRedisのキャッシュTTLが長すぎると、古いデータが表示され続けるという問題が起きます。",
+        context: ["RedisのキャッシュTTLを300秒に設定しています。"]
+      )
+    )
+    assert_equal(
+      "主なボトルネックはディスクI/Oとロック待ちです。",
+      pipeline.transform("主なボトルネックはディスクI/Oとロック待ち。")
+    )
+  end
+
+  def test_skips_colon_leadins_and_guards_causative_tendency_and_discourse_cues
+    calls = []
+    rewriter = lambda do |s|
+      calls << s
+      case s
+      when /メモリが増えやすい/ then "メモリを増やす場合は、jemallocを検討します。"
+      when /systemdなどに管理させます/ then "フォアグラウンドで起動してsystemdなどに管理します。"
+      when /次のような、プロセス内/ then "プロセス内で共有される可変状態が問題になります。"
+      when /後者は、Puma 7/ then "これは、Puma 7で名前が変更されています。"
+      when /任意の箇所で例外/ then "例外を発生させることで状態が壊れる可能性があるためです。"
+      else "MUTATED"
+      end
+    end
+    pipeline = Ljack::Pipeline.new(Ljack::Config.new, rewriter: rewriter)
+
+    # Trailing-colon lead-in lines must bypass LLM with zero calls
+    assert_equal "移行前の `config/unicorn.rb` の例:", pipeline.transform("移行前の `config/unicorn.rb` の例:")
+    assert_equal "移行後の `config/puma.rb`:", pipeline.transform("移行後の `config/puma.rb`:")
+    assert_empty calls
+
+    assert_equal(
+      "メモリが増えやすい場合は、jemallocを検討します。",
+      pipeline.transform("メモリが増えやすい場合は、jemallocを検討します。")
+    )
+    assert_equal(
+      "フォアグラウンドで起動してsystemdなどに管理させます。",
+      pipeline.transform("フォアグラウンドで起動してsystemdなどに管理させます。")
+    )
+    assert_equal(
+      "次のような、プロセス内で共有される可変状態が問題になります。",
+      pipeline.transform("次のような、プロセス内で共有される可変状態が問題になります。")
+    )
+    assert_equal(
+      "後者は、Puma 7で名前が変更されています。",
+      pipeline.transform("後者は、Puma 7で名前が変更されています。")
+    )
+    assert_equal(
+      "任意の箇所で例外を発生させるため、状態が壊れる可能性があるからです。",
+      pipeline.transform("任意の箇所で例外を発生させるため、状態が壊れる可能性があるからです。")
+    )
   end
 end

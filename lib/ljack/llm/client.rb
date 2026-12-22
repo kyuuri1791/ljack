@@ -33,6 +33,7 @@ module Ljack
         @model_name = (config.llm_model.nil? || config.llm_model.empty?) ? "local" : config.llm_model
         @timeout = config.llm_timeout.to_f
         @max_tokens = config.max_tokens.to_i
+        @rewrite_bias = config.respond_to?(:rewrite_bias) ? config.rewrite_bias.to_f : 0.0
         @system_prompt = Prompt.resolve(config.system_prompt)
 
         @async_endpoint = nil
@@ -46,14 +47,14 @@ module Ljack
       # back to the original text without interrupting the SSE stream.
       def generate(text, context: nil)
         user_content = format_user_message(text, context)
-        status, body = post_chat_completion(user_content)
+        status, body = post_chat_completion(user_content, raw_text: text)
 
         unless status == 200
           $stderr.puts("[ljack llm warning] HTTP #{status} from #{@endpoint_url}: #{body.to_s[0, 200]}")
           return nil
         end
 
-        extract_content(body)
+        extract_content(body, original_text: text)
       rescue StandardError => e
         $stderr.puts("[ljack llm warning] #{e.class}: #{e.message}")
         nil
@@ -81,26 +82,30 @@ module Ljack
 
       def format_user_message(text, context)
         ctx_str = Array(context).map { |s| s.to_s.strip }.reject(&:empty?).join("\n")
-        return text if ctx_str.empty?
+        return "<target>\n#{text}\n</target>" if ctx_str.empty?
 
         "<context>\n#{ctx_str}\n</context>\n<target>\n#{text}\n</target>"
       end
 
-      def build_payload(text)
-        JSON.generate(
+      def build_payload(user_content, raw_text: "")
+        payload = {
           model: @model_name,
           messages: [
             { role: "system", content: @system_prompt },
-            { role: "user", content: text }
+            { role: "user", content: user_content }
           ],
           temperature: 0.0,
           max_tokens: @max_tokens,
           cache_prompt: true
-        )
+        }
+        if @rewrite_bias.abs > 1e-6 && !raw_text.to_s.include?(Prompt::KEEP_MARKER)
+          payload[:logit_bias] = { Prompt::QWEN3_KEEP_TOKEN_ID.to_s => -@rewrite_bias }
+        end
+        JSON.generate(payload)
       end
 
-      def post_chat_completion(text)
-        json_body = build_payload(text)
+      def post_chat_completion(user_content, raw_text: "")
+        json_body = build_payload(user_content, raw_text: raw_text)
 
         if Async::Task.current?
           post_async(json_body)
@@ -194,7 +199,7 @@ module Ljack
         @net_http = nil
       end
 
-      def extract_content(body)
+      def extract_content(body, original_text: nil)
         data = JSON.parse(body)
         raw = data.dig("choices", 0, "message", "content")
         return nil unless raw.is_a?(String)
@@ -202,7 +207,15 @@ module Ljack
         cleaned = raw.strip.sub(THINK_BLOCK_RE, "").strip
         cleaned = cleaned.sub(CONTEXT_LEAK_RE, "").strip
         cleaned = Regexp.last_match(1).strip if cleaned =~ TARGET_WRAP_RE
-        cleaned.empty? ? nil : cleaned
+        return nil if cleaned.empty?
+        return original_text if cleaned == Prompt::KEEP_MARKER
+
+        if cleaned.start_with?(Prompt::REWRITE_PREFIX)
+          stripped = cleaned.sub(/\A#{Regexp.escape(Prompt::REWRITE_PREFIX)}[ \t]*/, "").strip
+          return stripped.empty? ? nil : stripped
+        end
+
+        cleaned
       end
     end
   end

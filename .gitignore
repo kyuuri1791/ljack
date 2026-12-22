@@ -5,7 +5,7 @@
 /dist/
 /pkg/
 /tmp/
-/training/output/
+/training/
 Gemfile.lock
 *.gem
 *.pyc

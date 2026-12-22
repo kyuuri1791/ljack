@@ -12,7 +12,7 @@ module Ljack
   #   3. Verify output integrity guards (placeholders, ASCII tech terms, numbers, negation polarity,
   #      speech-act mood, Markdown delimiters, repetition, drift) and restore masked spans verbatim
   class Pipeline
-    MARKDOWN_PREFIX_RE = /\A([ \t]*(?:\#{1,6}[ \t]+|[-*+][ \t]+|\d+\.[ \t]+|>[ \t]+|[→⇒▶▸・][ \t]+)|[ \t]+)/
+    MARKDOWN_PREFIX_RE = /\A([ \t]*(?:\#{1,6}[ \t]+(?:(?:\d+\.|[\(（]\d+[\)）])[ \t]+)?|[-*+][ \t]+|\d+\.[ \t]+|>[ \t]+|[→⇒▶▸・][ \t]+)|[ \t]+)/
     HEADING_PREFIX_RE = /\A[ \t]*\#{1,6}[ \t]+/
     TOPIC_LABEL_RE = /\A(\*\*[^*\n、。，．！？!?]{1,35}:\*\*[ \t]+|[^:：\n、。，．！？!?]{1,35}(?:(?::[ \t]+)|(?:：[ \t]*)))/
     SENTENCE_PREDICATE_LABEL_RE = /(?:です|ます|でした|ました|ません|ください|でしょう)\z/
@@ -21,23 +21,33 @@ module Ljack
     JAPANESE_CHAR_RE = /[ぁ-んァ-ヶ一-龥]/
     TERMINAL_NEGATION_RE = /(?:ない|ません|できません|できない|ありません|禁止|不可|不要|非対応|無効)(?:[（(][^）)\n]+[）)])?(?:です)?[。！!？?ねよ]*\z/
     DOUBLE_NEGATION_RE = /(?:(?:ない|ず|なしに|なく|ぬ).*(?:ない|ません|ありません|できません|できない)|(?:わけ|こと|もの)では(?:ない|ありません)|(?:珍しく|少なく|悪く|難しく|不思議では)(?:ない|ありません)|ざるを得ない|ほかない)/
-    NEGATIVE_SEMANTIC_CUE_RE = /(?:ない|ません|ず|ぬ|防|避|解消|抑|禁|不可|不要|非|未|無|難|無理|失敗|エラー|必須|必要|制限|省略|除)/
+    NEGATIVE_SEMANTIC_CUE_RE = /(?:ない|ません|ず|ぬ|防|避|解消|抑|禁|不可|不要|非|未|無|難|無理|失敗|エラー|必須|必要|制限|省略|除|妨|阻|残)/
     POLITE_ENDING_RE = /(?:です|ます|ません|でした|ました|ください|ましょう|でしょうか)(?:[（(][^）)\n]+[）)])?[。！!？?ねよ]*\z/
-    FRAGMENT_PERIOD_ALLOW_RE = /(?:[一-龥ァ-ヶA-Za-z0-9％%＞>」』】）)]|など|のみ|だけ|ほど|くらい|ぐらい|ごろ|前後|程度|未満|以上|以下|以内)。\z/
+    FRAGMENT_PERIOD_ALLOW_RE = /(?:[一-龥ァ-ヶA-Za-z0-9％%＞>」』】）)]|[一-龥][いきぎしじちぢにひびぴみり]|など|のみ|だけ|ほど|くらい|ぐらい|ごろ|まで|前後|程度|未満|以上|以下|以内)。\z/
     REQUEST_ENDING_RE = /(?:ください|ましょう)[。！!]?\z/
     QUESTION_ENDING_RE = /(?:[？?]|(?:でしょうか|ますか|ですか)[。]?)\z/
     STUTTER_RE = /(.{2,12}?)\1/
-    DOUBLE_ACCUSATIVE_RE = /かを[^、。，．\n]{0,40}?を(?:[ぁ-んァ-ヶ一-龥]{1,10}(?:する|します|して|した|できる|できます|ください)|検討|確認|検証|選択|指定|使用|利用|設定|変更|追加|削除|実行|試)/
+    DOUBLE_ACCUSATIVE_RE = /かを(?![^を、。，．\n]{0,24}?(?:して|した|し[てた、]))[^、。，．\n]{0,40}?を(?:[ぁ-んァ-ヶ一-龥]{1,10}(?:する|します|して|した|できる|できます|ください)|検討|確認|検証|選択|指定|使用|利用|設定|変更|追加|削除|実行|試)/
     SAHEN_GUARD_NOUNS = "見直し|確認|検証|更新|設定|変更|修正|調査|調整|削除|追加|作成|検討|対策|対応|移行|導入|実装|再起動|初期化|監視|計測|比較|分析|設計|運用|管理|処理|実行|取得|保存"
     BROKEN_ACCUSATIVE_NOMINAL_RE = /を(?:#{SAHEN_GUARD_NOUNS})(?:が(?:必要|必須|重要|不可欠)|に(?:向[きく]|適し|かか|要す|使|利用|対応|伴|よる|より|よって)|の(?:際|前|後|ため|対象|結果|有無))/
     BROKEN_OKURIGANA_RE = /[書聞描置働防稼泳急呼運遊学読飲休進組住試押貸示使買扱洗従伴](?:る|れる|られる)/
     DOUBLE_POTENTIAL_RE = /(?:使える|書ける|読める|動かせる|減らせる|防げる|試せる|選べる|作れる|見つけられる|調べられる|直せる|変えられる|消せる|止められる|省ける|避けられる|抑えられる)こと[がもは]でき/
+    CAUSATIVE_TARGET_RE = /に[ぁ-んァ-ヶ一-龥]{1,12}させ(?:る|ます|て|た|ない|ず)/
+    BROKEN_CAUSATIVE_RE = /(?:など|側|プロセス|ワーカー|スレッド|systemd|OS|フレームワーク|ライブラリ|ツール|コンテナ|サーバー|クライアント)に(?:管理|処理|実行|担当|保持|監視|制御|生成|削除|更新|再起動)(?:する|します|して|した|できる|できます)/
+    INTRANSITIVE_TENDENCY_RE = /(?:増え|減り|起き|発生し|壊れ|落ち|詰まり|遅くなり|溜まり|漏れ|失敗し|競合し)(?:やす[いく]|にく[いく]|がち)/
+    TRANSITIVE_FLIP_RE = /を(?:増や|減ら|起こ|壊|落と|詰まら|遅く|溜め|漏ら)(?:す|します|して|した)/
+    CATAPHORIC_CUE_RE = /(?:次|以下|下記)のような/
     HEDGING_PRESERVE_RE = /(?:ほぼ|ほとんど|大体|大抵|概ね|あまり)/
+    COLON_LEADIN_RE = /[:：][ \t]*\z/
     PUNCTUATION_ONLY_RE = /[、。,\s]/
     NUMBER_RE = /\d+(?:\.\d+)?/
+    STANDALONE_ONE_RE = /(?<![0-9A-Za-z._\-])1(?![0-9])/
+    IDIOMATIC_ONE_RE = /(?<![0-9A-Za-z._\-])1(?:つ|度|番|通り)/
+    KANJI_ONE_EQUIV_RE = /一(?:つ|度|番|通り)/
     ASCII_TERM_RE = /[A-Za-z][A-Za-z0-9_.\-]{1,}/
 
     MIN_PROSE_CHARS = 10
+    MIN_HEADING_CHARS = 12
 
     attr_reader :config, :llm_client
 
@@ -64,7 +74,9 @@ module Ljack
         return text if body.strip.empty?
       end
 
-      return text if md_prefix.match?(HEADING_PREFIX_RE)
+      is_heading = md_prefix.match?(HEADING_PREFIX_RE)
+      return text if is_heading && body.strip.length < MIN_HEADING_CHARS
+      return text if colon_leadin_line?(body)
 
       # Preserve leading topic/item labels such as "1. 自作の負荷試験ツール: ..." or "- **注意点**: ..."
       label_prefix, rest_body = split_topic_label_prefix(body)
@@ -86,7 +98,11 @@ module Ljack
 
       # Stage 2: Rewrite masked prose with the local LLM (or injected rewriter)
       candidate = generate_candidate(masked, effective_context)
-      rejection_reason = guard_rejection_reason(candidate, masked, placeholders)
+      if candidate.is_a?(String)
+        candidate = candidate.gsub(/`(__LJACK_PH_\d+__)`/, '\1')
+        candidate = candidate.sub(/。\z/, "") if is_heading && !masked.rstrip.end_with?("。")
+      end
+      rejection_reason = guard_rejection_reason(candidate, masked, placeholders, context: effective_context)
       rewritten = rejection_reason.nil? ? candidate : masked
 
       # Stage 3: Restore inline code / URLs and Markdown prefix
@@ -119,6 +135,11 @@ module Ljack
     end
 
     private
+
+    def colon_leadin_line?(body)
+      stripped = body.strip
+      stripped.length <= 70 && stripped.match?(COLON_LEADIN_RE)
+    end
 
     def structural_markdown_line?(text)
       stripped = text.strip
@@ -189,11 +210,11 @@ module Ljack
     # ASCII terms and numbers are compared as sets (uniq.sort) so deduplicating repeated
     # technical nouns within a sentence (e.g. "Ruby ... Ruby" -> "Ruby") is permitted
     # while hallucinating new identifiers/numbers or dropping all occurrences is blocked.
-    def valid_output?(candidate, masked, placeholders)
-      guard_rejection_reason(candidate, masked, placeholders).nil?
+    def valid_output?(candidate, masked, placeholders, context: nil)
+      guard_rejection_reason(candidate, masked, placeholders, context: context).nil?
     end
 
-    def guard_rejection_reason(candidate, masked, placeholders)
+    def guard_rejection_reason(candidate, masked, placeholders, context: nil)
       return :empty if candidate.nil? || candidate.strip.empty?
 
       placeholders.each_index do |idx|
@@ -204,11 +225,12 @@ module Ljack
       clean_masked = strip_placeholders(masked, placeholders)
       clean_candidate = strip_placeholders(candidate, placeholders)
 
-      # Preserve ASCII technical identifier vocabulary as a set (allows deduplication, blocks typos/injections/drops)
-      return :ascii_terms_changed unless clean_masked.scan(ASCII_TERM_RE).uniq.sort == clean_candidate.scan(ASCII_TERM_RE).uniq.sort
+      # Preserve ASCII technical identifier vocabulary (allows deduplicating terms within the
+      # sentence or already established in `context`, while blocking typos/injections/ungrounded drops)
+      return :ascii_terms_changed unless ascii_terms_preserved?(clean_masked, clean_candidate, context)
 
-      # Preserve numeric literal vocabulary as a set (allows deduplication, blocks value edits like 32px->16px)
-      return :numbers_changed unless clean_masked.scan(NUMBER_RE).uniq.sort == clean_candidate.scan(NUMBER_RE).uniq.sort
+      # Preserve numeric literal vocabulary as a set (allows deduplication & "1つの" -> "一つの", blocks value edits like 32px->16px)
+      return :numbers_changed unless numbers_preserved?(clean_masked, clean_candidate)
 
       # Block accidental terminal negation flips while allowing double-negation & clause rephrasings
       return :polarity_inverted if terminal_polarity_inverted?(clean_masked, clean_candidate)
@@ -257,6 +279,24 @@ module Ljack
         return :qualifier_dropped
       end
 
+      # Prevent dropping causative suffix while leaving dative 「に」 (e.g. 「systemdなどに管理させます」 -> 「systemdなどに管理します」)
+      if clean_masked.match?(CAUSATIVE_TARGET_RE) &&
+         !clean_masked.match?(BROKEN_CAUSATIVE_RE) &&
+         clean_candidate.match?(BROKEN_CAUSATIVE_RE)
+        return :broken_causative
+      end
+
+      # Prevent flipping intransitive tendency into transitive intent (e.g. 「メモリが増えやすい場合」 -> 「メモリを増やす場合」)
+      if clean_masked.match?(INTRANSITIVE_TENDENCY_RE) &&
+         !clean_candidate.match?(/(?:やす[いく]|にく[いく]|がち|傾向)/) &&
+         !clean_masked.match?(TRANSITIVE_FLIP_RE) &&
+         clean_candidate.match?(TRANSITIVE_FLIP_RE)
+        return :tendency_inverted
+      end
+
+      # Preserve discourse/referential cues (「次のような」「前者/後者」「任意の」) that anchor surrounding context
+      return :discourse_cue_dropped if discourse_cue_dropped?(clean_masked, clean_candidate)
+
       # Reject degenerate empty/severe-truncation or runaway outputs
       return :too_short if masked.length >= 12 && candidate.length < (masked.length * 0.3)
       return :too_long if candidate.length > (masked.length * 2.5 + 32)
@@ -265,6 +305,55 @@ module Ljack
       return :low_char_precision if clean_masked.length >= 12 && char_precision(clean_candidate, clean_masked) < 0.40
 
       nil
+    end
+
+    def ascii_terms_preserved?(source, candidate, context = nil)
+      src_terms = source.scan(ASCII_TERM_RE).uniq
+      cand_terms = candidate.scan(ASCII_TERM_RE).uniq
+      return false unless (cand_terms - src_terms).empty?
+
+      dropped = src_terms - cand_terms
+      return true if dropped.empty?
+      return false if context.nil?
+
+      ctx_terms = Array(context).join("\n").scan(ASCII_TERM_RE).uniq
+      (dropped - ctx_terms).empty?
+    end
+
+    def numbers_preserved?(source, candidate)
+      src_nums = source.scan(NUMBER_RE).uniq.sort
+      cand_nums = candidate.scan(NUMBER_RE).uniq.sort
+      return true if src_nums == cand_nums
+
+      # Allow naturalizing calqued indefinite article / counter "1つの..." / "1度" / "1番"
+      # into kanji ("一つの" / "一度" / "一番") or omitting redundant "1つの" when no other "1" literal exists
+      if (src_nums - cand_nums) == ["1"] && (cand_nums - src_nums).empty?
+        all_ones = source.scan(STANDALONE_ONE_RE).length
+        idiomatic_ones = source.scan(IDIOMATIC_ONE_RE).length
+        if all_ones > 0 && all_ones == idiomatic_ones &&
+           (candidate.match?(KANJI_ONE_EQUIV_RE) || source.include?("1つの"))
+          return true
+        end
+      end
+
+      false
+    end
+
+    def discourse_cue_dropped?(source, candidate)
+      if source.match?(CATAPHORIC_CUE_RE) && !candidate.match?(/(?:次|以下|下記)/)
+        return true
+      end
+      if source.include?("前者") && !candidate.include?("前者")
+        return true
+      end
+      if source.include?("後者") && !candidate.include?("後者")
+        return true
+      end
+      if source.include?("任意の") && !candidate.match?(/(?:任意|どの|あらゆる|すべて|不特定)/)
+        return true
+      end
+
+      false
     end
 
     def polite_register_violated?(source, candidate)

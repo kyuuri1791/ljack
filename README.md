@@ -30,36 +30,11 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:8787 claude
 デフォルトでは `Qwen3-4B-Instruct-2507 (Q6_K)` + 専用 LoRA アダプタを使用し、ストリーミング中の直前 2 文を前文脈（`<context>`）として参照しながら 1 文ずつ校正します。任意のローカル GGUF モデルや LoRA に差し替えることもできます。
 
 ```bash
+ljack serve --rewrite-bias 0.2 --log-rewrites
 ljack serve --model /path/to/model.gguf --lora /path/to/lora.gguf
 ```
 
-## 自分好みに LoRA を再学習する
-
-デフォルトの校正ルール（書き換えたい表現・ひらがな→漢字・そのまま維持したい表現）は `training/build_dataset.py` に定義されています。自分好みに書き換えて QLoRA を再学習することで、カスタムの校正モデルを作れます（NVIDIA GPU / VRAM 8GB 程度を想定）。
-
-```bash
-# 1. Python 環境を用意
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r training/requirements.txt
-
-# 2. training/build_dataset.py のルールを編集してデータセットを生成（完全オフライン）
-python training/build_dataset.py
-
-# 3. 差分重み付け QLoRA を学習（training/output/peft/ に出力）
-python training/train_lora.py
-
-# 4. 同梱スクリプトで PEFT LoRA を GGUF に変換（llama.cpp の別途取得は不要）
-python training/convert_peft_to_gguf.py \
-  --outfile training/output/custom-lora.gguf \
-  training/output/peft
-
-# 5. ホールドアウト＆実戦プローブで校正精度・素通し率を検証（任意）
-python training/eval_lora.py --lora training/output/custom-lora.gguf
-
-# 6. 作成した LoRA を指定して起動
-ljack serve --lora training/output/custom-lora.gguf --log-rewrites
-```
+`--rewrite-bias FLOAT`（デフォルト: `-0.4`）で書き換えの積極度を調整できます（`0.0`〜`1.0` に上げるとより積極的に推敲、`-0.6`〜`-1.2` に下げると自然な文をさらに控えめに高速スルー）。
 
 ## アーキテクチャ
 

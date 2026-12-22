@@ -159,6 +159,7 @@ module Ljack
         o.on("--model PATH", "Path to a custom local .gguf model (default: cached Qwen3-4B-Instruct-2507 Q6_K)") { |v| opts[:llm_model] = v }
         o.on("--lora PATH", "Path to a custom GGUF LoRA adapter (default: cached ljack LoRA)") { |v| opts[:lora_path] = v }
         o.on("--context-sentences N", Integer, "Number of prior sentences passed as context (default: 2, 0 to disable)") { |v| opts[:context_sentences] = v }
+        o.on("--rewrite-bias FLOAT", Float, "Logit penalty against passthrough marker to rewrite more actively (default: #{Config::DEFAULT_REWRITE_BIAS})") { |v| opts[:rewrite_bias] = v }
         o.on("--max-tokens N", Integer, "Max tokens per rewritten sentence (default: #{Config::DEFAULT_MAX_TOKENS})") { |v| opts[:max_tokens] = v }
         o.on("--llm-timeout SEC", Float, "Timeout in seconds for local LLM requests (default: #{Config::DEFAULT_LLM_TIMEOUT})") { |v| opts[:llm_timeout] = v }
         o.on("--system-prompt FILE", "Path to custom system prompt text file") do |path|
