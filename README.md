@@ -15,10 +15,7 @@ cd ljack
 bundle install
 bundle exec rake install
 
-# 2. llama-server・ベースモデル・専用 LoRA を ~/.cache/ljack/ へ取得（初回のみ）
-ljack setup
-
-# 3. プロキシ起動（ローカルキャッシュのみでオフライン起動）
+# 2. プロキシ起動（初回のみ llama-server・ベースモデル・専用 LoRA を ~/.cache/ljack/ へ自動取得、2回目以降はオフライン起動）
 ljack serve --log-rewrites
 ```
 

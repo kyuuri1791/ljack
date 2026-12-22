@@ -184,9 +184,9 @@ module Ljack
         ljack #{Ljack::VERSION} - Local async SSE reverse proxy for naturalizing Japanese via local LLM
 
         Commands:
-          ljack serve [options]          Start local SSE reverse proxy
+          ljack serve [options]          Start local SSE reverse proxy (auto-downloads assets on first run)
           ljack transform [options] TEXT Transform a single text string (or stdin)
-          ljack setup [options]          Download llama-server, base model, and default LoRA adapter into ~/.cache/ljack/
+          ljack setup [options]          Pre-download or refresh (--force) llama-server, model, and LoRA into ~/.cache/ljack/
           ljack version                  Print version
       HELP
     end

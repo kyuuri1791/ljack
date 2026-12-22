@@ -11,11 +11,11 @@ require "uri"
 module Ljack
   module Llm
     # Manages the local `llama-server` subprocess (Apple Silicon Metal / NVIDIA CUDA)
-    # and explicit asset downloads under `~/.cache/ljack/`:
-    #   - `ljack setup` explicitly downloads llama-server, Qwen3-4B-Instruct-2507 (Q6_K),
-    #     and the fine-tuned ljack LoRA adapter
-    #   - `ljack serve` / `transform` never download anything automatically; they run strictly offline
-    #     from local files (`-m <path> --lora <path>`)
+    # and automatic asset caching under `~/.cache/ljack/`:
+    #   - `ljack serve` / `transform` automatically download missing default assets
+    #     (`llama-server`, Qwen3-4B-Instruct-2507 Q6_K, and the fine-tuned ljack LoRA)
+    #     on first run, then start strictly offline from local cache on subsequent runs
+    #   - `ljack setup` explicitly pre-downloads or refreshes (`--force`) cached assets
     class ServerManager
       ModelSpec = Struct.new(:filename, :download_url, :local_path, :label, :default_lora_asset, keyword_init: true)
 
@@ -48,16 +48,15 @@ module Ljack
         "http://127.0.0.1:#{@port}/v1"
       end
 
+      def ensure_assets!
+        @binary_path = ensure_binary!
+        @model_spec = ensure_model!
+        @lora_path = ensure_lora!
+        [@binary_path, @model_spec, @lora_path]
+      end
+
       def start(startup_timeout: DEFAULT_STARTUP_TIMEOUT)
-        @binary_path = self.class.find_binary(@config.llama_server_bin)
-        raise Ljack::Error, self.class.missing_binary_message unless @binary_path
-
-        @model_spec = self.class.resolve_model_spec(@config.llm_model)
-        unless File.file?(@model_spec.local_path)
-          raise Ljack::Error, self.class.missing_model_message(@model_spec)
-        end
-
-        @lora_path = resolve_local_lora_path!
+        ensure_assets!
         @port = @config.llama_port || allocate_free_port
 
         FileUtils.mkdir_p(File.dirname(@log_path))
@@ -270,18 +269,37 @@ module Ljack
           end
         end
 
-        def download_lora!(asset: DEFAULT_LORA_ASSET, repo: Config::DEFAULT_LORA_REPO, dest_path: default_lora_path(asset), force: false, io: $stderr)
+        def download_lora!(asset: DEFAULT_LORA_ASSET, repo: Config::DEFAULT_LORA_REPO, dest_path: default_lora_path(asset), tag: "v#{Ljack::VERSION}", force: false, io: $stderr)
           return dest_path if File.file?(dest_path) && !force
 
-          url = lora_release_url(repo: repo, asset: asset)
+          candidate_urls = []
+          candidate_urls << lora_release_url(repo: repo, asset: asset, tag: tag) if tag && !tag.empty?
+          candidate_urls << lora_release_url(repo: repo, asset: asset, tag: nil)
+          candidate_urls.uniq!
+
           FileUtils.mkdir_p(File.dirname(dest_path))
           tmp_path = "#{dest_path}.#{Process.pid}.tmp"
 
           begin
-            io&.puts("[ljack] Downloading LoRA adapter (#{asset}) from #{url} ...")
-            download_file(url, tmp_path, io: io)
+            used_url = nil
+            last_err = nil
 
-            checksum = fetch_sidecar_sha256("#{url}.sha256")
+            candidate_urls.each_with_index do |url, idx|
+              begin
+                io&.puts("[ljack] Downloading LoRA adapter (#{asset}) from #{url} ...")
+                download_file(url, tmp_path, io: io)
+                used_url = url
+                break
+              rescue Ljack::Error => e
+                FileUtils.rm_f(tmp_path)
+                last_err = e
+                raise unless e.message.include?("HTTP 404") && idx < candidate_urls.length - 1
+              end
+            end
+
+            raise last_err unless used_url
+
+            checksum = fetch_sidecar_sha256("#{used_url}.sha256")
             if checksum
               actual = Digest::SHA256.file(tmp_path).hexdigest
               unless actual == checksum
@@ -526,7 +544,39 @@ module Ljack
 
       private
 
-      def resolve_local_lora_path!
+      def ensure_binary!
+        if @config.llama_server_bin && !@config.llama_server_bin.strip.empty?
+          expanded = File.expand_path(@config.llama_server_bin)
+          unless File.executable?(expanded) && !File.directory?(expanded)
+            raise Ljack::Error, "Specified llama-server binary not found or not executable: #{expanded}"
+          end
+          return expanded
+        end
+
+        found = self.class.find_binary
+        return found if found
+
+        @io&.puts("[ljack] First-time setup: `llama-server` not found; installing into #{self.class.managed_bin_dir} ...")
+        if self.class.linux? && !self.class.detect_nvidia_vram_mib
+          @io&.puts("[ljack] Warning: NVIDIA GPU was not detected via nvidia-smi.")
+        end
+        self.class.install_binary!(io: @io)
+      end
+
+      def ensure_model!
+        spec = self.class.resolve_model_spec(@config.llm_model)
+        return spec if File.file?(spec.local_path)
+
+        unless spec.download_url
+          raise Ljack::Error, self.class.missing_model_message(spec)
+        end
+
+        @io&.puts("[ljack] First-time setup: base model not cached; downloading to #{spec.local_path} ...")
+        self.class.download_model!(spec, force: false, io: @io)
+        spec
+      end
+
+      def ensure_lora!
         if @config.lora_path && !@config.lora_path.strip.empty?
           expanded = File.expand_path(@config.lora_path)
           unless File.file?(expanded)
@@ -539,10 +589,10 @@ module Ljack
         return nil unless asset
 
         cached = self.class.default_lora_path(asset)
-        unless File.file?(cached)
-          raise Ljack::Error, self.class.missing_lora_message(cached)
-        end
-        cached
+        return cached if File.file?(cached)
+
+        @io&.puts("[ljack] First-time setup: LoRA adapter not cached; downloading to #{cached} ...")
+        self.class.download_lora!(asset: asset, repo: @config.lora_repo, dest_path: cached, force: false, io: @io)
       end
 
       def allocate_free_port
