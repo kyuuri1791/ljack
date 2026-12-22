@@ -166,7 +166,8 @@ module Ljack
         o.on("--llama-server PATH", "Path to llama-server binary (auto-detected by default)") { |v| opts[:llama_server_bin] = v }
         o.on("--llama-port PORT", Integer, "Port for managed llama-server (default: auto free port)") { |v| opts[:llama_port] = v }
         o.on("--[no-]spec", "Enable/disable ngram-simple speculative decoding on llama-server (default: true)") { |v| opts[:speculative_decoding] = v }
-        o.on("--log-rewrites", "Log rewritten segments to stderr") { opts[:log_rewrites] = true }
+        o.on("--log-rewrites", "Log rewritten and guard-rejected segments to stderr") { opts[:log_rewrites] = true }
+        o.on("--dump-corpus FILE", "Append observed Japanese sentences and rewrites as JSONL to FILE") { |v| opts[:dump_corpus_path] = v }
         o.on("-h", "--help", "Show help") do
           puts o
           exit 0

@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "fileutils"
+require "json"
 require_relative "text/masker"
 require_relative "llm/client"
 
@@ -15,7 +17,9 @@ module Ljack
     TABLE_ROW_RE = /\A[ \t]*\||\|[ \t]*\z|\A[ \t]*:?-{2,}:?[ \t]*(?:\|[ \t]*:?-{2,}:?[ \t]*)+\z/
     HORIZONTAL_RULE_RE = /\A[ \t]*(?:[-*_][ \t]*){3,}\z/
     JAPANESE_CHAR_RE = /[ぁ-んァ-ヶ一-龥]/
-    NEGATION_RE = /(?:ない|ません|できません|できない|ありません|禁止|不可|不要|非対応|無効)(?:[。！!？?]|です|か|が|の|ので|ため|よ|ね|\z)/
+    TERMINAL_NEGATION_RE = /(?:ない|ません|できません|できない|ありません|禁止|不可|不要|非対応|無効)(?:[（(][^）)\n]+[）)])?(?:です)?[。！!？?ねよ]*\z/
+    DOUBLE_NEGATION_RE = /(?:(?:ない|ず|なしに|なく|ぬ).*(?:ない|ません|ありません|できません|できない)|(?:わけ|こと|もの)では(?:ない|ありません)|(?:珍しく|少なく|悪く|難しく|不思議では)(?:ない|ありません)|ざるを得ない|ほかない)/
+    NEGATIVE_SEMANTIC_CUE_RE = /(?:ない|ません|ず|ぬ|防|避|解消|抑|禁|不可|不要|非|未|無|難|無理|失敗|エラー|必須|必要|制限|省略|除)/
     POLITE_ENDING_RE = /(?:です|ます|ません|でした|ました|ください|ましょう|でしょうか)(?:[（(][^）)\n]+[）)])?[。！!？?ねよ]*\z/
     REQUEST_ENDING_RE = /(?:ください|ましょう)[。！!]?\z/
     QUESTION_ENDING_RE = /(?:[？?]|(?:でしょうか|ますか|ですか)[。]?)\z/
@@ -62,15 +66,26 @@ module Ljack
 
       # Stage 2: Rewrite masked prose with the local LLM (or injected rewriter)
       candidate = generate_candidate(masked)
-      rewritten = valid_output?(candidate, masked, placeholders) ? candidate : masked
+      rejection_reason = guard_rejection_reason(candidate, masked, placeholders)
+      rewritten = rejection_reason.nil? ? candidate : masked
 
       # Stage 3: Restore inline code / URLs and Markdown prefix
       restored_body = Text::Masker.unmask(rewritten, placeholders)
       final_text = "#{md_prefix}#{restored_body}"
 
-      if @config.log_rewrites && final_text != text
-        $stderr.puts("[ljack rewrite] #{text.inspect} => #{final_text.inspect}")
+      candidate_text = if candidate.is_a?(String)
+                         "#{md_prefix}#{Text::Masker.unmask(candidate, placeholders)}"
+                       end
+
+      if @config.log_rewrites
+        if final_text != text
+          $stderr.puts("[ljack rewrite] #{text.inspect} => #{final_text.inspect}")
+        elsif rejection_reason && candidate && candidate != masked
+          $stderr.puts("[ljack guard-rejected:#{rejection_reason}] #{text.inspect} =x=> #{candidate_text.inspect}")
+        end
       end
+
+      append_corpus_dump(text, candidate_text, final_text, rejection_reason) if @config.dump_corpus_path
 
       final_text
     end
@@ -105,54 +120,90 @@ module Ljack
     end
 
     # Guards against local LLMs corrupting/dropping placeholders, ASCII tech terms,
-    # numbers, negation polarity, or producing severely truncated / runaway outputs.
-    # ASCII terms and numbers are compared as multisets (sorted) so legitimate Japanese
-    # word-order restructuring (e.g. moving a parenthetical version clause) is allowed.
+    # numbers, terminal polarity, or producing severely truncated / runaway outputs.
+    # ASCII terms and numbers are compared as sets (uniq.sort) so deduplicating repeated
+    # technical nouns within a sentence (e.g. "Ruby ... Ruby" -> "Ruby") is permitted
+    # while hallucinating new identifiers/numbers or dropping all occurrences is blocked.
     def valid_output?(candidate, masked, placeholders)
-      return false if candidate.nil? || candidate.strip.empty?
+      guard_rejection_reason(candidate, masked, placeholders).nil?
+    end
+
+    def guard_rejection_reason(candidate, masked, placeholders)
+      return :empty if candidate.nil? || candidate.strip.empty?
 
       placeholders.each_index do |idx|
         token = "#{Text::Masker::PLACEHOLDER_PREFIX}#{idx}#{Text::Masker::PLACEHOLDER_SUFFIX}"
-        return false unless candidate.include?(token)
+        return :missing_placeholder unless candidate.include?(token)
       end
 
       clean_masked = strip_placeholders(masked, placeholders)
       clean_candidate = strip_placeholders(candidate, placeholders)
 
-      # Preserve ASCII technical identifiers as a multiset (blocks drops, typos like CSS->CSSS, or injected English)
-      return false unless clean_masked.scan(ASCII_TERM_RE).sort == clean_candidate.scan(ASCII_TERM_RE).sort
+      # Preserve ASCII technical identifier vocabulary as a set (allows deduplication, blocks typos/injections/drops)
+      return :ascii_terms_changed unless clean_masked.scan(ASCII_TERM_RE).uniq.sort == clean_candidate.scan(ASCII_TERM_RE).uniq.sort
 
-      # Preserve numeric literals as a multiset (blocks 32px->16px while allowing word-order restructuring)
-      return false unless clean_masked.scan(NUMBER_RE).sort == clean_candidate.scan(NUMBER_RE).sort
+      # Preserve numeric literal vocabulary as a set (allows deduplication, blocks value edits like 32px->16px)
+      return :numbers_changed unless clean_masked.scan(NUMBER_RE).uniq.sort == clean_candidate.scan(NUMBER_RE).uniq.sort
 
-      # Preserve negation / polarity so meaning is not inverted
-      return false unless clean_masked.match?(NEGATION_RE) == clean_candidate.match?(NEGATION_RE)
+      # Block accidental terminal negation flips while allowing double-negation & clause rephrasings
+      return :polarity_inverted if terminal_polarity_inverted?(clean_masked, clean_candidate)
 
       # Preserve polite vs plain/bullet-heading register (e.g. plain list items must not gain 「〜ます」)
-      return false unless clean_masked.match?(POLITE_ENDING_RE) == clean_candidate.match?(POLITE_ENDING_RE)
+      return :polite_register_changed unless clean_masked.match?(POLITE_ENDING_RE) == clean_candidate.match?(POLITE_ENDING_RE)
 
       # Preserve request & question speech-act mood (e.g. 「〜ください」 must not turn into 「〜ことがあります」)
-      return false if clean_masked.match?(REQUEST_ENDING_RE) && !clean_candidate.match?(REQUEST_ENDING_RE)
-      return false if clean_masked.match?(QUESTION_ENDING_RE) && !clean_candidate.match?(QUESTION_ENDING_RE)
+      return :request_mood_lost if clean_masked.match?(REQUEST_ENDING_RE) && !clean_candidate.match?(REQUEST_ENDING_RE)
+      return :question_mood_lost if clean_masked.match?(QUESTION_ENDING_RE) && !clean_candidate.match?(QUESTION_ENDING_RE)
 
       # Preserve Markdown link/emphasis/quote delimiters so brackets & bold never break
-      return false unless markdown_delimiters_preserved?(clean_masked, clean_candidate)
+      return :markdown_delimiters_changed unless markdown_delimiters_preserved?(clean_masked, clean_candidate)
 
       # Ignore punctuation/whitespace-only tweaks (e.g. adding/removing 「、」 or trailing 「。」)
-      return false if clean_masked != clean_candidate &&
-                      clean_masked.gsub(PUNCTUATION_ONLY_RE, "") == clean_candidate.gsub(PUNCTUATION_ONLY_RE, "")
+      if clean_masked != clean_candidate &&
+         clean_masked.gsub(PUNCTUATION_ONLY_RE, "") == clean_candidate.gsub(PUNCTUATION_ONLY_RE, "")
+        return :punctuation_only
+      end
 
       # Reject newly introduced stutter / phrase repetition (e.g. 「ことがあることが」「ですです」)
-      return false if has_new_stutter?(clean_candidate, clean_masked)
+      return :new_stutter if has_new_stutter?(clean_candidate, clean_masked)
 
       # Reject degenerate empty/severe-truncation or runaway outputs
-      return false if masked.length >= 12 && candidate.length < (masked.length * 0.3)
-      return false if candidate.length > (masked.length * 2.5 + 32)
+      return :too_short if masked.length >= 12 && candidate.length < (masked.length * 0.3)
+      return :too_long if candidate.length > (masked.length * 2.5 + 32)
 
       # Reject hallucinated drift whose character overlap with source is too low
-      return false if clean_masked.length >= 12 && char_precision(clean_candidate, clean_masked) < 0.50
+      return :low_char_precision if clean_masked.length >= 12 && char_precision(clean_candidate, clean_masked) < 0.40
 
-      true
+      nil
+    end
+
+    def terminal_polarity_inverted?(source, candidate)
+      return false if source.match?(DOUBLE_NEGATION_RE)
+
+      src_term_neg = source.match?(TERMINAL_NEGATION_RE)
+      cand_term_neg = candidate.match?(TERMINAL_NEGATION_RE)
+
+      if src_term_neg && !cand_term_neg
+        !candidate.match?(NEGATIVE_SEMANTIC_CUE_RE)
+      elsif !src_term_neg && cand_term_neg
+        !source.match?(NEGATIVE_SEMANTIC_CUE_RE) && !candidate.match?(DOUBLE_NEGATION_RE)
+      else
+        false
+      end
+    end
+
+    def append_corpus_dump(input_text, candidate_text, final_text, rejection_reason)
+      path = File.expand_path(@config.dump_corpus_path)
+      FileUtils.mkdir_p(File.dirname(path))
+      record = {
+        input: input_text,
+        candidate: candidate_text,
+        output: final_text,
+        guard: (rejection_reason || :ok).to_s
+      }
+      File.open(path, "a", encoding: "UTF-8") { |f| f.puts(JSON.generate(record)) }
+    rescue StandardError => e
+      $stderr.puts("[ljack corpus dump warning] #{e.class}: #{e.message}")
     end
 
     def markdown_delimiters_preserved?(source, candidate)

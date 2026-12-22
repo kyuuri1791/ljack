@@ -22,7 +22,8 @@ module Ljack
                   :lora_repo,
                   :sentence_delimiters,
                   :max_buffer_chars,
-                  :log_rewrites
+                  :log_rewrites,
+                  :dump_corpus_path
 
     def initialize(
       listen_url: DEFAULT_LISTEN_URL,
@@ -39,7 +40,8 @@ module Ljack
       lora_repo: DEFAULT_LORA_REPO,
       sentence_delimiters: /[。！？\n]/,
       max_buffer_chars: 400,
-      log_rewrites: false
+      log_rewrites: false,
+      dump_corpus_path: nil
     )
       @listen_url = listen_url
       @upstream_url = upstream_url
@@ -56,6 +58,7 @@ module Ljack
       @sentence_delimiters = sentence_delimiters
       @max_buffer_chars = max_buffer_chars
       @log_rewrites = log_rewrites
+      @dump_corpus_path = dump_corpus_path
     end
   end
 end

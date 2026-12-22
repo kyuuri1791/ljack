@@ -182,4 +182,65 @@ class PipelineTest < Minitest::Test
     assert_equal "この設定で問題ありませんか？", pipeline.transform("この設定で問題ありませんか？")
     assert_equal "完全に別物の技術解説テキストです。", pipeline.transform("完全に別物の技術解説テキストです。")
   end
+
+  def test_allows_deduplicating_repeated_ascii_terms_numbers_and_double_negations
+    dedup_rewriter = lambda do |s|
+      case s
+      when /Ruby も上げる場合/
+        "Ruby も上げる場合は、Rails とは分けて先に上げておく必要があります。"
+      when /N\+1 クエリ/
+        "原因が N+1 クエリの場合、preload を入れると大半が解消されます。"
+      when /珍しいことではありません/
+        "高負荷時にこの警告がログに出ることはよくあります。"
+      when /なしに新バージョンへ/
+        "新バージョンへ切り替える前にスキーマの更新が必要です。"
+      else
+        s
+      end
+    end
+    pipeline = Ljack::Pipeline.new(Ljack::Config.new, rewriter: dedup_rewriter)
+
+    assert_equal(
+      "Ruby も上げる場合は、Rails とは分けて先に上げておく必要があります。",
+      pipeline.transform("Ruby も上げる場合は、Rails とは分けて Ruby を先に上げます。")
+    )
+    assert_equal(
+      "原因が N+1 クエリの場合、preload を入れると大半が解消されます。",
+      pipeline.transform("N+1 クエリが原因の場合、preload を入れると N+1 クエリの大半がなくなります。")
+    )
+    assert_equal(
+      "高負荷時にこの警告がログに出ることはよくあります。",
+      pipeline.transform("高負荷時にこの警告がログに出るのは決して珍しいことではありません。")
+    )
+    assert_equal(
+      "新バージョンへ切り替える前にスキーマの更新が必要です。",
+      pipeline.transform("事前にスキーマを更新することなしに新バージョンへ切り替えることはできません。")
+    )
+  end
+
+  def test_logs_guard_rejections_and_dumps_corpus_jsonl
+    require "tmpdir"
+
+    Dir.mktmpdir do |dir|
+      dump_path = File.join(dir, "corpus.jsonl")
+      config = Ljack::Config.new(log_rewrites: true, dump_corpus_path: dump_path)
+      bad_rewriter = ->(_s) { "文字サイズは16pxです。" }
+      pipeline = Ljack::Pipeline.new(config, rewriter: bad_rewriter)
+
+      out = nil
+      _stdout, err = capture_io do
+        out = pipeline.transform("文字サイズは32pxです。")
+      end
+
+      assert_equal "文字サイズは32pxです。", out
+      assert_includes err, "[ljack guard-rejected:numbers_changed]"
+
+      records = File.readlines(dump_path, encoding: "UTF-8").map { |l| JSON.parse(l) }
+      assert_equal 1, records.size
+      assert_equal "文字サイズは32pxです。", records[0]["input"]
+      assert_equal "文字サイズは16pxです。", records[0]["candidate"]
+      assert_equal "文字サイズは32pxです。", records[0]["output"]
+      assert_equal "numbers_changed", records[0]["guard"]
+    end
+  end
 end

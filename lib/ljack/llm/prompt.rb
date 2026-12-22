@@ -3,7 +3,7 @@
 module Ljack
   module Llm
     module Prompt
-      DEFAULT_SYSTEM_PROMPT = "英語直訳調（翻訳調）の不自然な表現があれば自然な技術日本語に直し、すでに自然なら1文字も変えずそのまま出力してください。"
+      DEFAULT_SYSTEM_PROMPT = "技術解説の日本語に翻訳調や不自然な表現・ひらがな過多・くどい反復があれば、意味やコード・数値を保ったまま自然な日本語に推敲してください。すでに自然な文はそのまま出力してください。"
 
       module_function
 

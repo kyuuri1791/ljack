@@ -46,21 +46,22 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install -r training/requirements.txt
 
-# 2. training/build_dataset.py のルールを編集してデータセットを生成
+# 2. training/build_dataset.py のルールを編集してデータセットを生成（完全オフライン）
 python training/build_dataset.py
 
-# 3. QLoRA を学習（training/output/peft/ に出力）
+# 3. 差分重み付け QLoRA (SFT) + 省メモリ DPO を学習（training/output/peft/ に出力）
 python training/train_lora.py
 
-# 4. llama.cpp の convert_lora_to_gguf.py で GGUF に変換
-python /path/to/llama.cpp/convert_lora_to_gguf.py \
-  --base-model-id Qwen/Qwen3-4B-Instruct-2507 \
-  --outtype f16 \
+# 4. 同梱スクリプトで PEFT LoRA を GGUF に変換（llama.cpp の別途取得は不要）
+python training/convert_peft_to_gguf.py \
   --outfile training/output/custom-lora.gguf \
   training/output/peft
 
-# 5. 作成した LoRA を指定して起動
-ljack serve --lora training/output/custom-lora.gguf
+# 5. ホールドアウト＆実戦プローブで校正精度・素通し率を検証（任意）
+python training/eval_lora.py --lora training/output/custom-lora.gguf
+
+# 6. 作成した LoRA を指定して起動
+ljack serve --lora training/output/custom-lora.gguf --log-rewrites
 ```
 
 ## アーキテクチャ
@@ -98,4 +99,4 @@ bundle exec rake test
 - `lib/ljack/llm/server_manager.rb` — `llama-server` の探索・起動・停止・LoRA 自動取得・バイナリ導入
 - `lib/ljack/llm/prompt.rb` — システムプロンプト定義
 - `lib/ljack/text/masker.rb` — インラインコード/URL マスキング＆安全な復元
-- `training/build_dataset.py`, `training/train_lora.py` — 校正用データセット生成・QLoRA 再学習スクリプト
+- `training/build_dataset.py`, `training/train_lora.py`, `training/convert_peft_to_gguf.py`, `training/eval_lora.py` — 完全オフライン校正データセット生成・差分重み付け QLoRA + DPO 学習・GGUF 変換・精度検証スクリプト
