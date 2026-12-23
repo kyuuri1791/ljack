@@ -263,11 +263,50 @@ module Ljack
           return @buffer.length >= MAX_TABLE_ROW_CHARS ? flush_prose_buffer! : ""
         end
 
-        if ch.match?(@delimiters) || @buffer.length >= @max_buffer_chars
+        if @buffer.length >= @max_buffer_chars
+          flush_prose_buffer!
+        elsif ch.match?(@delimiters) && !inside_inline_span?(@buffer)
           flush_prose_buffer!
         else
           ""
         end
+      end
+
+      def inside_inline_span?(buf)
+        in_ticks = 0
+        single_quote_depth = 0
+        double_quote_depth = 0
+        i = 0
+        n = buf.length
+
+        while i < n
+          ch = buf[i]
+          if ch == "`"
+            run = 1
+            run += 1 while (i + run) < n && buf[i + run] == "`"
+            if in_ticks == 0
+              in_ticks = run
+            elsif run == in_ticks
+              in_ticks = 0
+            end
+            i += run
+            next
+          elsif in_ticks == 0
+            case ch
+            when "「"
+              single_quote_depth += 1
+            when "」"
+              single_quote_depth -= 1 if single_quote_depth > 0
+            when "『"
+              double_quote_depth += 1
+            when "』"
+              double_quote_depth -= 1 if double_quote_depth > 0
+            end
+          end
+          i += 1
+        end
+
+        in_ticks > 0 || single_quote_depth > 0 || double_quote_depth > 0
       end
 
       def unclosed_pipe_table_line?(buf)

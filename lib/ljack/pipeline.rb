@@ -39,7 +39,9 @@ module Ljack
     CAUSATIVE_TARGET_RE = /に[ぁ-んァ-ヶ一-龥]{1,12}させ(?:る|ます|て|た|ない|ず)/
     BROKEN_CAUSATIVE_RE = /(?:など|側|プロセス|ワーカー|スレッド|systemd|OS|フレームワーク|ライブラリ|ツール|コンテナ|サーバー|クライアント)に(?:管理|処理|実行|担当|保持|監視|制御|生成|削除|更新|再起動)(?:する|します|して|した|できる|できます)/
     INTRANSITIVE_TENDENCY_RE = /(?:増え|減り|起き|発生し|壊れ|落ち|詰まり|遅くなり|溜まり|漏れ|失敗し|競合し)(?:やす[いく]|にく[いく]|がち)/
+    TENDENCY_NOMINAL_RE = /[ぁ-ん一-龥](?:やすさ|にくさ)/
     TRANSITIVE_FLIP_RE = /を(?:増や|減ら|起こ|壊|落と|詰まら|遅く|溜め|漏ら)(?:す|します|して|した)/
+    DISJUNCTIVE_CLAUSE_INJECT_RE = /[うくぐすつぬぶむる]か(?!どうか|否か|[をがはにでとものへ]|から|まで|より)[、 ]*[ぁ-んァ-ヶ一-龥]/
     CATAPHORIC_CUE_RE = /(?:次|以下|下記)のような/
     HEDGING_PRESERVE_RE = /(?:ほぼ|ほとんど|大体|大抵|概ね|あまり)/
     COLON_LEADIN_RE = /[:：][ \t]*\z/
@@ -49,6 +51,7 @@ module Ljack
     IDIOMATIC_ONE_RE = /(?<![0-9A-Za-z._\-])1(?:つ|度|番|通り)/
     KANJI_ONE_EQUIV_RE = /一(?:つ|度|番|通り)/
     ASCII_TERM_RE = /[A-Za-z][A-Za-z0-9_.\-]{1,}/
+    KATAKANA_TERM_RE = /[ァ-ヶー]{2,}/
 
     MIN_PROSE_CHARS = 10
     MIN_HEADING_CHARS = 12
@@ -124,6 +127,7 @@ module Ljack
       candidate = generate_candidate(masked, effective_context)
       if candidate.is_a?(String)
         candidate = candidate.gsub(/`(__LJACK_PH_\d+__)`/, '\1')
+        candidate = trim_spurious_quote_placeholder_spaces(candidate, masked, placeholders)
         candidate = candidate.gsub(/[\r\n]+/, " ") if in_table_cell
         if !masked.rstrip.match?(/[。！？!?]\z/)
           candidate = candidate.sub(/。\z/, "")
@@ -239,7 +243,7 @@ module Ljack
     end
 
     def transform_table_cell_sentences(cell_text)
-      pieces = cell_text.split(TABLE_SENTENCE_SPLIT_RE).reject(&:empty?)
+      pieces = split_table_cell_sentences(cell_text)
       return cell_text if pieces.empty?
 
       cell_ctx = []
@@ -261,6 +265,51 @@ module Ljack
         end
       end
       out.join
+    end
+
+    def split_table_cell_sentences(cell_text)
+      pieces = []
+      buf = +""
+      in_ticks = 0
+      sq_depth = 0
+      dq_depth = 0
+      i = 0
+      n = cell_text.length
+
+      while i < n
+        ch = cell_text[i]
+        if ch == "`"
+          run = 1
+          run += 1 while (i + run) < n && cell_text[i + run] == "`"
+          buf << cell_text[i, run]
+          if in_ticks == 0
+            in_ticks = run
+          elsif run == in_ticks
+            in_ticks = 0
+          end
+          i += run
+          next
+        end
+
+        buf << ch
+        if in_ticks == 0
+          case ch
+          when "「" then sq_depth += 1
+          when "」" then sq_depth -= 1 if sq_depth > 0
+          when "『" then dq_depth += 1
+          when "』" then dq_depth -= 1 if dq_depth > 0
+          when "。", "！", "？"
+            if sq_depth == 0 && dq_depth == 0
+              pieces << buf.dup
+              buf.clear
+            end
+          end
+        end
+        i += 1
+      end
+
+      pieces << buf unless buf.empty?
+      pieces
     end
 
     def top_level_pipe_positions(str)
@@ -361,7 +410,9 @@ module Ljack
 
       placeholders.each_index do |idx|
         token = "#{Text::Masker::PLACEHOLDER_PREFIX}#{idx}#{Text::Masker::PLACEHOLDER_SUFFIX}"
-        return :missing_placeholder unless candidate.include?(token)
+        next unless masked.include?(token)
+
+        return :missing_placeholder unless candidate.scan(token).length == 1
       end
 
       clean_masked = strip_placeholders(masked, placeholders)
@@ -370,6 +421,9 @@ module Ljack
       # Preserve ASCII technical identifier vocabulary (allows deduplicating terms within the
       # sentence or already established in `context`, while blocking typos/injections/ungrounded drops)
       return :ascii_terms_changed unless ascii_terms_preserved?(clean_masked, clean_candidate, context)
+
+      # Block hallucinated Katakana loanword nouns (e.g. 「壊れ方」 -> 「バグの挙動」) unless grounded in source/context or an established calque replacement
+      return :katakana_terms_changed unless katakana_terms_preserved?(clean_masked, clean_candidate, context)
 
       # Preserve numeric literal vocabulary as a set (allows deduplication & "1つの" -> "一つの", blocks value edits like 32px->16px)
       return :numbers_changed unless numbers_preserved?(clean_masked, clean_candidate)
@@ -429,11 +483,38 @@ module Ljack
       end
 
       # Prevent flipping intransitive tendency into transitive intent (e.g. 「メモリが増えやすい場合」 -> 「メモリを増やす場合」)
+      # or dropping nominalized degree/ease suffixes (e.g. 「選ばれやすさ」 -> 「選択肢」)
       if clean_masked.match?(INTRANSITIVE_TENDENCY_RE) &&
          !clean_candidate.match?(/(?:やす[いく]|にく[いく]|がち|傾向)/) &&
          !clean_masked.match?(TRANSITIVE_FLIP_RE) &&
          clean_candidate.match?(TRANSITIVE_FLIP_RE)
         return :tendency_inverted
+      end
+      if clean_masked.match?(TENDENCY_NOMINAL_RE) &&
+         !clean_candidate.match?(/(?:やす[さいく]|にく[さいく]|度合|確率|割合|頻度|傾向)/)
+        return :tendency_nominal_dropped
+      end
+
+      # Block pedantic/unnatural injections and semantic nuance shifts
+      return :unnatural_injection if !clean_masked.include?("否") && clean_candidate.include?("否か")
+      return :unnatural_injection if !clean_masked.include?("生硬") && clean_candidate.include?("生硬")
+      return :nuance_shifted if clean_masked.include?("返答") && !clean_candidate.include?("返答") && clean_candidate.include?("返信")
+      return :nuance_shifted if clean_masked.include?("硬い") && !clean_candidate.include?("硬い") && clean_candidate.include?("強い")
+      if clean_masked.include?("をそのまま") && !clean_candidate.include?("そのまま") && clean_candidate.include?("のまま")
+        return :nuance_shifted
+      end
+
+      # Block turning sequential conjunctive actions (「捨てて元の文に戻す」) into disjunctive 「捨てるか元の文に戻す」
+      if !clean_masked.match?(/(?:か[、 ]*[ぁ-んァ-ヶ一-龥]|または|あるいは|もしくは)/) &&
+         clean_candidate.match?(DISJUNCTIVE_CLAUSE_INJECT_RE)
+        return :disjunction_injected
+      end
+
+      # Block splitting a single moderate sentence into multiple sentences mid-stream
+      if clean_masked.length <= 90 &&
+         clean_masked.scan(/[。！？]/).length <= 1 &&
+         clean_candidate.scan(/[。！？]/).length >= 2
+        return :sentence_split
       end
 
       # Preserve discourse/referential cues (「次のような」「前者/後者」「任意の」) that anchor surrounding context
@@ -460,6 +541,60 @@ module Ljack
 
       ctx_terms = Array(context).join("\n").scan(ASCII_TERM_RE).uniq
       (dropped - ctx_terms).empty?
+    end
+
+    def katakana_terms_preserved?(source, candidate, context = nil)
+      src_terms = source.scan(KATAKANA_TERM_RE).uniq
+      cand_terms = candidate.scan(KATAKANA_TERM_RE).uniq
+      novel = cand_terms - src_terms
+      return true if novel.empty?
+
+      ctx_terms = context ? Array(context).join("\n").scan(KATAKANA_TERM_RE).uniq : []
+      known_terms = (src_terms + ctx_terms).uniq
+      known_chars = known_terms.join
+
+      (novel - ctx_terms).all? do |term|
+        known_terms.any? { |k| k.include?(term) } ||
+          term.chars.all? { |ch| known_chars.include?(ch) } ||
+          allowed_katakana_calque?(term, source)
+      end
+    end
+
+    def allowed_katakana_calque?(term, source)
+      case term
+      when /\Aバージョン/
+        source.match?(/版|上げ|更新|アップデート/)
+      when "アップグレード", "アップデート"
+        source.match?(/上げ|更新|移行/)
+      when /\Aバックグラウンド/
+        source.match?(/背景|非同期|裏/)
+      when "アプリケーション"
+        source.include?("アプリ")
+      when "デフォルト"
+        source.match?(/既定|標準|初期/)
+      when "エラー"
+        source.match?(/静かに失敗|サイレントに失敗|解決できずに止ま|\b[45]\d\d\b/)
+      when "データ"
+        source.match?(/バックフィル|レコード|値|行|カラム/)
+      when "コード"
+        source.match?(/書き方|実装|記述|プログラム/)
+      when "リンク"
+        source.match?(/URL|生存確認|参照/i)
+      when "アクセス"
+        source.match?(/生存確認|接続|到達/)
+      when "シンプル"
+        source.match?(/単純|簡潔/)
+      when "スムーズ"
+        source.include?("シームレス")
+      when "スケール"
+        source.include?("伸ばせ")
+      when "コピーコスト"
+        source.include?("タダ")
+      when "リクエスト"
+        source.include?("レスポンス")
+      else
+        false
+      end
     end
 
     def numbers_preserved?(source, candidate)
@@ -543,9 +678,35 @@ module Ljack
       return false unless source.count("[") == candidate.count("[")
       return false unless source.count("]") == candidate.count("]")
       return false unless source.count('"') == candidate.count('"')
+      return false if !source.include?("｜") && candidate.include?("｜")
+      return false unless corner_brackets_valid?(source, candidate, "「", "」")
+      return false unless corner_brackets_valid?(source, candidate, "『", "』")
       return false unless source.scan("**").length == candidate.scan("**").length
 
+      src_open_parens = source.count("(") + source.count("（")
+      src_close_parens = source.count(")") + source.count("）")
+      if src_open_parens == src_close_parens
+        cand_open_parens = candidate.count("(") + candidate.count("（")
+        cand_close_parens = candidate.count(")") + candidate.count("）")
+        return false unless cand_open_parens == cand_close_parens
+      end
+
       true
+    end
+
+    def corner_brackets_valid?(source, candidate, open_ch, close_ch)
+      src_open = source.count(open_ch)
+      src_close = source.count(close_ch)
+      cand_open = candidate.count(open_ch)
+      cand_close = candidate.count(close_ch)
+
+      if src_open == src_close
+        # Unmasked scare-quotes may be kept or cleanly removed as a balanced pair,
+        # never left unbalanced (e.g. 「...｜) and never added where none existed.
+        cand_open == cand_close && cand_open <= src_open
+      else
+        cand_open == src_open && cand_close == src_close
+      end
     end
 
     def has_new_stutter?(candidate, source)
@@ -580,6 +741,26 @@ module Ljack
         s.gsub!("#{Text::Masker::PLACEHOLDER_PREFIX}#{idx}#{Text::Masker::PLACEHOLDER_SUFFIX}", "")
       end
       s
+    end
+
+    def trim_spurious_quote_placeholder_spaces(str, masked_source, placeholders)
+      return str if placeholders.nil? || placeholders.empty?
+
+      cleaned = str.dup
+      placeholders.each_with_index do |orig, idx|
+        next unless orig.start_with?("「", "『")
+
+        token = "#{Text::Masker::PLACEHOLDER_PREFIX}#{idx}#{Text::Masker::PLACEHOLDER_SUFFIX}"
+        next unless cleaned.include?(token)
+
+        unless masked_source.match?(/[ \t]#{Regexp.escape(token)}/)
+          cleaned.gsub!(/([ぁ-んァ-ヶ一-龥、。！？」）])[ \t]+#{Regexp.escape(token)}/, "\\1#{token}")
+        end
+        unless masked_source.match?(/#{Regexp.escape(token)}[ \t]/)
+          cleaned.gsub!(/#{Regexp.escape(token)}[ \t]+([ぁ-んァ-ヶ一-龥、。！？「（])/, "#{token}\\1")
+        end
+      end
+      cleaned
     end
   end
 end

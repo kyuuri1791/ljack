@@ -185,4 +185,30 @@ RSpec.describe Ljack::Sse::StreamRewriter do
     expect(received[2]).to eq(["3文目です。", ["1文目を使えます。", "2文目です。"]])
     expect(received[3]).to eq(["別段落の1文目です。", nil])
   end
+
+  it "does not split sentences on periods inside corner-bracket quotes or inline code" do
+    received_segments = []
+    pipeline = Ljack::Pipeline.new(
+      Ljack::Config.new,
+      rewriter: lambda { |s|
+        received_segments << s
+        s.gsub("使用することができます", "使えます")
+      }
+    )
+    rewriter = described_class.new(transformer: pipeline.method(:transform))
+
+    markdown = "そこで ljack は「。」「！」「？」や `a。b` までをバッファにためて使用することができます。"
+    raw_stream = +""
+    raw_stream << sse("content_block_start", { "type" => "content_block_start", "index" => 0, "content_block" => { "type" => "text", "text" => "" } })
+    raw_stream << sse("content_block_delta", { "type" => "content_block_delta", "index" => 0, "delta" => { "type" => "text_delta", "text" => markdown } })
+    raw_stream << sse("content_block_stop", { "type" => "content_block_stop", "index" => 0 })
+
+    output = +""
+    raw_stream.bytes.each_slice(11) { |slice| output << rewriter.feed(slice.pack("C*")) }
+    output << rewriter.finish
+
+    text = collect_text_deltas(output).join
+    expect(text).to eq("そこで ljack は「。」「！」「？」や `a。b` までをバッファにためて使えます。")
+    expect(received_segments.length).to eq(1)
+  end
 end

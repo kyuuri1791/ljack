@@ -469,4 +469,116 @@ RSpec.describe Ljack::Pipeline do
       "任意の箇所で例外を発生させるため、状態が壊れる可能性があるからです。"
     )
   end
+
+  it "protects mentioned/literal corner-bracket quotes while naturalizing emphasis clauses inside quotes" do
+    rewriter = lambda do |s|
+      s.gsub("を使用することができます", "を使えます")
+       .gsub("使用することができます", "使えます")
+       .gsub("を使用する必要があるのか", "を使う必要があるのか")
+       .gsub("設定の書き換えを行うこと", "設定を変更すること")
+       .gsub("をクリックすることによって", "をクリックすると")
+       .sub(/(__LJACK_PH_\d+__)という/, '\1 という')
+    end
+    pipeline = described_class.new(Ljack::Config.new, rewriter: rewriter)
+
+    # 1. Mention / specimen / UI label / error message / before-after quotes stay 100% verbatim
+    quoted_example = "「～することができます」のような、英語をそのまま訳したような表現です。"
+    expect(pipeline.transform(quoted_example)).to eq(quoted_example)
+
+    meta_phrase = "「処理で使用することができます」という硬い表現はそのまま残りました。"
+    expect(pipeline.transform(meta_phrase)).to eq(meta_phrase)
+
+    before_after = "「設定を使用することができます」は「設定を使えます」に変わります。"
+    expect(pipeline.transform(before_after)).to eq(before_after)
+
+    nested_quote = "「`foo` や『サブ項目を使用することができます』を使用することができます」という例です。"
+    expect(pipeline.transform(nested_quote)).to eq(nested_quote)
+
+    ui_action = "「保存を使用することができます」ボタンをクリックすることによって設定を使用することができます。"
+    expect(pipeline.transform(ui_action)).to eq(
+      "「保存を使用することができます」ボタンをクリックすると設定を使えます。"
+    )
+
+    # 2. Claude's emphasis / clause-framing quotes ARE naturalized inside 「...」!
+    emphasis_q = "ここでは「なぜこの設定を使用する必要があるのか」を順番に解説します。"
+    expect(pipeline.transform(emphasis_q)).to eq(
+      "ここでは「なぜこの設定を使う必要があるのか」を順番に解説します。"
+    )
+
+    emphasis_with_code = "一番の要点は「`puma.rb` で設定の書き換えを行うこと」です。"
+    expect(pipeline.transform(emphasis_with_code)).to eq(
+      "一番の要点は「`puma.rb` で設定を変更すること」です。"
+    )
+
+    direct_speech_suggestion = "担当者には「ステージング環境でこの機能を使用することができます」と連絡してください。"
+    expect(pipeline.transform(direct_speech_suggestion)).to eq(
+      "担当者には「ステージング環境でこの機能を使えます」と連絡してください。"
+    )
+
+    # 3. Cleanly dropping unnecessary scare-quotes as a balanced pair is allowed,
+    #    while broken unbalanced brackets (e.g. 「...｜) are strictly rejected.
+    unquoting_pipeline = described_class.new(
+      Ljack::Config.new,
+      rewriter: ->(_s) { "どのgemをどのバージョンに上げる必要があるかを調査しました。" }
+    )
+    expect(unquoting_pipeline.transform("「どのgemをどの版に上げる必要があるか」を調査しました。")).to eq(
+      "どのgemをどのバージョンに上げる必要があるかを調査しました。"
+    )
+
+    broken_bracket_pipeline = described_class.new(
+      Ljack::Config.new,
+      rewriter: ->(_s) { "ここでは「なぜこの設定を使う必要があるのか｜を順番に解説します。" }
+    )
+    expect(broken_bracket_pipeline.transform(emphasis_q)).to eq(emphasis_q)
+  end
+
+  it "blocks hallucinated Katakana domain nouns and subtle nuance distortions" do
+    rewriter = lambda do |s|
+      case s
+      when /典型的な壊れ方であり/
+        "検査で防げるのは典型的なバグの挙動になり、意味の細かな変化まですべて検出できるわけではありません。"
+      when /Sidekiqなどの分/
+        "Sidekiqなどのサービスも加えて、DBの上限に収まるかを確認します。"
+      when /選ばれやすさ/
+        "内部では選択肢を変えており、値を上げると積極的になります。"
+      when /生まれていないか\z/
+        "同じ語句の反復や、不自然な助詞が生まれていないか否か"
+      when /捨てて元の文に戻す/
+        "怪しい結果は捨てるか元の文に戻すことで、安全性を保ちます。"
+      when /英語をそのまま訳した/
+        "英語のまま訳したような表現です。"
+      when /推奨な版/
+        "推奨バージョンは3.2以上です。"
+      when /背景ジョブ/
+        "重い処理はバックグラウンドジョブで実行してください。"
+      else
+        s
+      end
+    end
+    pipeline = described_class.new(Ljack::Config.new, rewriter: rewriter)
+
+    broken_nuance = "検査で防げるのは典型的な壊れ方であり、意味の細かな変化まですべて検出できる訳ではありません。"
+    expect(pipeline.transform(broken_nuance)).to eq(broken_nuance)
+
+    sidekiq = "Sidekiqなどの分も加えて、DBの上限に収まるか確認します。"
+    expect(pipeline.transform(sidekiq)).to eq(sidekiq)
+
+    ease_nominal = "内部では選ばれやすさを変えており、値を上げると積極的になります。"
+    expect(pipeline.transform(ease_nominal)).to eq(ease_nominal)
+
+    bullet_q = "- 同じ語句の反復や、不自然な助詞が生まれていないか"
+    expect(pipeline.transform(bullet_q)).to eq(bullet_q)
+
+    conjunctive = "怪しい結果は捨てて元の文に戻すことで、安全性を保ちます。"
+    expect(pipeline.transform(conjunctive)).to eq(conjunctive)
+
+    as_is = "英語をそのまま訳したような表現です。"
+    expect(pipeline.transform(as_is)).to eq(as_is)
+
+    # Legitimate calque replacements (版 -> バージョン, 背景 -> バックグラウンド) remain allowed
+    expect(pipeline.transform("推奨な版は3.2以上です。")).to eq("推奨バージョンは3.2以上です。")
+    expect(pipeline.transform("重い処理は背景ジョブで実行してください。")).to eq(
+      "重い処理はバックグラウンドジョブで実行してください。"
+    )
+  end
 end
