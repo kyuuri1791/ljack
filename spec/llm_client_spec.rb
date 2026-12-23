@@ -1,13 +1,13 @@
 # frozen_string_literal: true
 
-require_relative "test_helper"
+require "spec_helper"
 require "async"
 require "async/http/server"
 require "async/http/endpoint"
 require "json"
 require "socket"
 
-class LlmClientTest < Minitest::Test
+RSpec.describe Ljack::Llm::Client do
   def allocate_port
     s = TCPServer.new("127.0.0.1", 0)
     port = s.addr[1]
@@ -15,17 +15,17 @@ class LlmClientTest < Minitest::Test
     port
   end
 
-  def test_normalizes_endpoint_url_and_system_prompt
-    c1 = Ljack::Llm::Client.new(Ljack::Config.new(llm_url: "http://127.0.0.1:8080"))
-    assert_equal "http://127.0.0.1:8080/v1/chat/completions", c1.endpoint_url
-    assert_equal Ljack::Llm::Prompt::DEFAULT_SYSTEM_PROMPT, c1.system_prompt
+  it "normalizes endpoint URL and system prompt" do
+    c1 = described_class.new(Ljack::Config.new(llm_url: "http://127.0.0.1:8080"))
+    expect(c1.endpoint_url).to eq("http://127.0.0.1:8080/v1/chat/completions")
+    expect(c1.system_prompt).to eq(Ljack::Llm::Prompt::DEFAULT_SYSTEM_PROMPT)
 
-    c2 = Ljack::Llm::Client.new(Ljack::Config.new(llm_url: "http://127.0.0.1:8080/v1/", system_prompt: "カスタム"))
-    assert_equal "http://127.0.0.1:8080/v1/chat/completions", c2.endpoint_url
-    assert_equal "カスタム", c2.system_prompt
+    c2 = described_class.new(Ljack::Config.new(llm_url: "http://127.0.0.1:8080/v1/", system_prompt: "カスタム"))
+    expect(c2.endpoint_url).to eq("http://127.0.0.1:8080/v1/chat/completions")
+    expect(c2.system_prompt).to eq("カスタム")
   end
 
-  def test_async_and_sync_requests_with_think_strip
+  it "handles async and sync requests while stripping <think> blocks" do
     port = allocate_port
     llm_url = "http://127.0.0.1:#{port}/v1"
     received_payloads = []
@@ -49,40 +49,40 @@ class LlmClientTest < Minitest::Test
       server_task = task.async { server.run }
       sleep(0.05)
 
-      client = Ljack::Llm::Client.new(Ljack::Config.new(llm_url: llm_url))
+      client = described_class.new(Ljack::Config.new(llm_url: llm_url))
 
       begin
         out1 = client.generate("設定を変更することができます。")
-        assert_equal "設定を変更できます。", out1
+        expect(out1).to eq("設定を変更できます。")
 
         out2 = nil
         Thread.new do
-          sync_client = Ljack::Llm::Client.new(Ljack::Config.new(llm_url: llm_url))
+          sync_client = described_class.new(Ljack::Config.new(llm_url: llm_url))
           out2 = sync_client.generate("同期でも変更することができます。")
           sync_client.shutdown
         end.join
-        assert_equal "同期でも変更できます。", out2
+        expect(out2).to eq("同期でも変更できます。")
       ensure
         client.shutdown
         server_task.stop
       end
     end
 
-    assert_equal 2, received_payloads.length
-    assert received_payloads[0]["cache_prompt"]
-    assert received_payloads[1]["cache_prompt"]
-    assert_equal({ "143617" => 0.4 }, received_payloads[0]["logit_bias"])
-    assert_equal "<target>\n設定を変更することができます。\n</target>", received_payloads[0]["messages"].last["content"]
+    expect(received_payloads.length).to eq(2)
+    expect(received_payloads[0]["cache_prompt"]).to be(true)
+    expect(received_payloads[1]["cache_prompt"]).to be(true)
+    expect(received_payloads[0]["logit_bias"]).to eq({ "143617" => 0.4 })
+    expect(received_payloads[0]["messages"].last["content"]).to eq("<target>\n設定を変更することができます。\n</target>")
   end
 
-  def test_keep_marker_rewrite_prefix_and_logit_bias
+  it "supports keep marker, rewrite prefix, and logit_bias" do
     port = allocate_port
     llm_url = "http://127.0.0.1:#{port}/v1"
     received_payloads = []
 
     Async do |task|
       ep = Async::HTTP::Endpoint.parse("http://127.0.0.1:#{port}")
-      server = Async::HTTP::Server.for(llm_ep = ep) do |req|
+      server = Async::HTTP::Server.for(ep) do |req|
         body = JSON.parse(req.body.join)
         received_payloads << body
         user_msg = body["messages"].last["content"]
@@ -99,37 +99,41 @@ class LlmClientTest < Minitest::Test
         ]
       end
 
-      server_task = task.async { llm_ep && server.run }
+      server_task = task.async { server.run }
       sleep(0.05)
 
-      client = Ljack::Llm::Client.new(Ljack::Config.new(llm_url: llm_url, rewrite_bias: 1.25))
+      client = described_class.new(Ljack::Config.new(llm_url: llm_url, rewrite_bias: 1.25))
       begin
         kept = client.generate("これはすでに自然な技術日本語です。")
-        assert_equal "これはすでに自然な技術日本語です。", kept
+        expect(kept).to eq("これはすでに自然な技術日本語です。")
 
         rewritten = client.generate("この引数は上限を指定するために使用されます。")
-        assert_equal "この引数で上限を指定します。", rewritten
+        expect(rewritten).to eq("この引数で上限を指定します。")
 
         with_check = client.generate("チェック項目 ✓ は完了しています。")
-        assert_equal "チェック項目 ✓ は完了しています。", with_check
+        expect(with_check).to eq("チェック項目 ✓ は完了しています。")
       ensure
         client.shutdown
         server_task.stop
       end
     end
 
-    assert_equal({ "143617" => -1.25 }, received_payloads[0]["logit_bias"])
-    assert_equal({ "143617" => -1.25 }, received_payloads[1]["logit_bias"])
-    assert_nil received_payloads[2]["logit_bias"], "Must omit logit_bias when source text itself contains ✓"
+    expect(received_payloads[0]["logit_bias"]).to eq({ "143617" => -1.25 })
+    expect(received_payloads[1]["logit_bias"]).to eq({ "143617" => -1.25 })
+    expect(received_payloads[2]["logit_bias"]).to be_nil
   end
 
-  def test_returns_nil_on_connection_error_so_pipeline_falls_back
+  it "returns nil on connection error so pipeline falls back" do
     port = allocate_port
     config = Ljack::Config.new(llm_url: "http://127.0.0.1:#{port}/v1", llm_timeout: 1.0)
     pipeline = Ljack::Pipeline.new(config)
 
     input = "文字の大きさを32pxに設定することができます。"
-    assert_equal input, pipeline.transform(input)
+    out = nil
+    expect do
+      out = pipeline.transform(input)
+    end.to output(include("[ljack llm warning]")).to_stderr
+    expect(out).to eq(input)
   ensure
     pipeline&.shutdown
   end

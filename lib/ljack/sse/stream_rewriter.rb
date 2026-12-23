@@ -16,6 +16,7 @@ module Ljack
     #   code block contents verbatim without rewriting.
     class StreamRewriter
       MAX_CONTEXT_CHARS = 180
+      MAX_TABLE_ROW_CHARS = 4096
 
       def initialize(transformer:, delimiters: /[。！？\n]/, max_buffer_chars: 400, context_sentences: 2)
         @transformer = transformer
@@ -162,12 +163,13 @@ module Ljack
             @line_phase = :fence_chars
             return output
           elsif ch == "|"
-            # Markdown table row: bypass transformer until end of line
+            # Markdown table row: flush preceding prose, then buffer full row until newline
             output << flush_prose_buffer!(index)
-            prefix = "#{@pending_indent}#{ch}"
+            @buffer << @pending_indent << ch
             @pending_indent.clear
+            @consecutive_newlines = 0
             @line_phase = :table_row
-            return output + emit_text_delta(index, prefix)
+            return output
           else
             # Normal prose line start
             @buffer << @pending_indent
@@ -177,10 +179,18 @@ module Ljack
           end
         end
 
-        # State 1b: Inside a Markdown table row (passthrough verbatim until newline)
+        # State 1b: Inside a Markdown table row (buffer until newline so periods inside cells don't split the row)
         if @line_phase == :table_row
-          @line_phase = :indent if ch == "\n"
-          return emit_text_delta(index, ch)
+          @buffer << ch
+          if ch == "\n"
+            @consecutive_newlines = 1
+            @line_phase = :indent
+            return flush_prose_buffer!(index)
+          elsif @buffer.length >= MAX_TABLE_ROW_CHARS
+            return flush_prose_buffer!(index)
+          else
+            return ""
+          end
         end
 
         # State 2: Collecting consecutive fence characters (` or ~)
@@ -254,8 +264,14 @@ module Ljack
           @consecutive_newlines += 1
           @recent_sentences.clear if @consecutive_newlines >= 2
           @line_phase = :indent
+          return flush_prose_buffer!(index)
         elsif ch != "\r" && ch != " " && ch != "\t"
           @consecutive_newlines = 0
+        end
+
+        # If this line is a pipe-delimited GFM table row without a leading "|", wait for newline
+        if unclosed_pipe_table_line?(@buffer)
+          return @buffer.length >= MAX_TABLE_ROW_CHARS ? flush_prose_buffer!(index) : ""
         end
 
         if ch.match?(@delimiters) || @buffer.length >= @max_buffer_chars
@@ -263,6 +279,13 @@ module Ljack
         else
           ""
         end
+      end
+
+      def unclosed_pipe_table_line?(buf)
+        return false unless buf.include?("|")
+
+        stripped = buf.gsub(/`+[^`]*`+/, "").gsub('\\|', "")
+        stripped.include?("|")
       end
 
       # Inside a code fence, stream everything verbatim and detect CommonMark closing fence:
@@ -403,6 +426,7 @@ module Ljack
         cleaned = line.to_s.strip
         return if cleaned.length < 4 || cleaned.length > 140
         return if cleaned.start_with?("|", "---", "***", "{", "[")
+        return if cleaned.gsub(/`+[^`]*`+/, "").count("|") >= 2
 
         @recent_sentences << cleaned
         @recent_sentences.shift while @recent_sentences.length > @context_sentences

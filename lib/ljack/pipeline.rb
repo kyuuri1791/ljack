@@ -17,6 +17,10 @@ module Ljack
     TOPIC_LABEL_RE = /\A(\*\*[^*\n、。，．！？!?]{1,35}:\*\*[ \t]+|[^:：\n、。，．！？!?]{1,35}(?:(?::[ \t]+)|(?:：[ \t]*)))/
     SENTENCE_PREDICATE_LABEL_RE = /(?:です|ます|でした|ました|ません|ください|でしょう)\z/
     TABLE_ROW_RE = /\A[ \t]*\||\|[ \t]*\z|\A[ \t]*:?-{2,}:?[ \t]*(?:\|[ \t]*:?-{2,}:?[ \t]*)+\z/
+    TABLE_SEPARATOR_RE = /\A[ \t]*\|?[ \t]*:?-{2,}:?[ \t]*(?:\|[ \t]*:?-{2,}:?[ \t]*)+\|?[ \t]*\z/
+    TABLE_BR_SPLIT_RE = /(<br\s*\/?>)/i
+    TABLE_SENTENCE_SPLIT_RE = /(?<=[。！？])/
+    SHORT_EDITION_CALQUE_RE = /(?:推奨|必要|最小|最低|対象|固定|指定|同じ|古い|新しい)[なの]?版/
     HORIZONTAL_RULE_RE = /\A[ \t]*(?:[-*_][ \t]*){3,}\z/
     JAPANESE_CHAR_RE = /[ぁ-んァ-ヶ一-龥]/
     TERMINAL_NEGATION_RE = /(?:ない|ません|できません|できない|ありません|禁止|不可|不要|非対応|無効)(?:[（(][^）)\n]+[）)])?(?:です)?[。！!？?ねよ]*\z/
@@ -64,29 +68,49 @@ module Ljack
     def transform(text, context: nil)
       return text if text.nil? || text.strip.empty?
       return text if structural_markdown_line?(text)
+      return transform_table_row(text) if markdown_table_row?(text)
 
+      transform_prose_line(text, context: context, in_table_cell: false)
+    end
+
+    def warmup
+      @llm_client&.warmup
+    end
+
+    def shutdown
+      @llm_client&.shutdown
+    end
+
+    private
+
+    def transform_prose_line(text, context: nil, in_table_cell: false)
       # Preserve Markdown structural prefixes (headings, bullets, blockquotes, continuation indents) verbatim
       md_prefix = ""
       body = text
-      if text =~ MARKDOWN_PREFIX_RE
+      if !in_table_cell && text =~ MARKDOWN_PREFIX_RE
         md_prefix = Regexp.last_match(1)
         body = text[md_prefix.length..]
         return text if body.strip.empty?
       end
 
-      is_heading = md_prefix.match?(HEADING_PREFIX_RE)
+      is_heading = !in_table_cell && md_prefix.match?(HEADING_PREFIX_RE)
       return text if is_heading && body.strip.length < MIN_HEADING_CHARS
-      return text if colon_leadin_line?(body)
+      return text if !in_table_cell && colon_leadin_line?(body)
 
       # Preserve leading topic/item labels such as "1. 自作の負荷試験ツール: ..." or "- **注意点**: ..."
-      label_prefix, rest_body = split_topic_label_prefix(body)
-      if label_prefix
-        md_prefix = "#{md_prefix}#{label_prefix}"
-        body = rest_body
-        return text if body.strip.empty?
+      unless in_table_cell
+        label_prefix, rest_body = split_topic_label_prefix(body)
+        if label_prefix
+          md_prefix = "#{md_prefix}#{label_prefix}"
+          body = rest_body
+          return text if body.strip.empty?
+        end
       end
 
-      return text if body.strip.length < MIN_PROSE_CHARS
+      stripped_body = body.strip
+      if stripped_body.length < MIN_PROSE_CHARS && !(in_table_cell && stripped_body.match?(SHORT_EDITION_CALQUE_RE))
+        return text
+      end
 
       # Stage 1: Mask inline code / URLs
       masked, placeholders = Text::Masker.mask(body)
@@ -100,9 +124,18 @@ module Ljack
       candidate = generate_candidate(masked, effective_context)
       if candidate.is_a?(String)
         candidate = candidate.gsub(/`(__LJACK_PH_\d+__)`/, '\1')
-        candidate = candidate.sub(/。\z/, "") if is_heading && !masked.rstrip.end_with?("。")
+        candidate = candidate.gsub(/[\r\n]+/, " ") if in_table_cell
+        if (is_heading || in_table_cell) && !masked.rstrip.end_with?("。")
+          candidate = candidate.sub(/。\z/, "")
+        end
       end
-      rejection_reason = guard_rejection_reason(candidate, masked, placeholders, context: effective_context)
+      rejection_reason = guard_rejection_reason(
+        candidate,
+        masked,
+        placeholders,
+        context: effective_context,
+        strict_register: in_table_cell
+      )
       rewritten = rejection_reason.nil? ? candidate : masked
 
       # Stage 3: Restore inline code / URLs and Markdown prefix
@@ -113,7 +146,7 @@ module Ljack
                          "#{md_prefix}#{Text::Masker.unmask(candidate, placeholders)}"
                        end
 
-      if @config.log_rewrites
+      if @config.log_rewrites && !in_table_cell
         if final_text != text
           $stderr.puts("[ljack rewrite] #{text.inspect} => #{final_text.inspect}")
         elsif rejection_reason && candidate && candidate != masked
@@ -121,20 +154,10 @@ module Ljack
         end
       end
 
-      append_corpus_dump(text, candidate_text, final_text, rejection_reason, effective_context) if @config.dump_corpus_path
+      append_corpus_dump(text, candidate_text, final_text, rejection_reason, effective_context) if @config.dump_corpus_path && !in_table_cell
 
       final_text
     end
-
-    def warmup
-      @llm_client&.warmup
-    end
-
-    def shutdown
-      @llm_client&.shutdown
-    end
-
-    private
 
     def colon_leadin_line?(body)
       stripped = body.strip
@@ -144,11 +167,130 @@ module Ljack
     def structural_markdown_line?(text)
       stripped = text.strip
       return true if stripped.match?(HORIZONTAL_RULE_RE)
-      return true if stripped.match?(TABLE_ROW_RE)
-      return true if stripped.count("|") >= 2
+      return true if stripped.match?(TABLE_SEPARATOR_RE)
       return true if json_payload_line?(stripped)
 
       false
+    end
+
+    def markdown_table_row?(text)
+      return false if text.include?("\n")
+
+      stripped = text.strip
+      return false if stripped.empty? || stripped.match?(TABLE_SEPARATOR_RE)
+
+      unmasked = stripped.gsub(/`+[^`]*`+/, "").gsub('\\|', "")
+      unmasked.start_with?("|") || unmasked.end_with?("|") || unmasked.count("|") >= 2
+    end
+
+    def transform_table_row(line)
+      positions = top_level_pipe_positions(line)
+      return line if positions.empty?
+
+      # Slice line around unescaped, outside-code `|` delimiters while keeping exact framing & spacing
+      parts = []
+      prev = 0
+      positions.each do |pos|
+        parts << line[prev...pos]
+        prev = pos + 1
+      end
+      parts << line[prev..]
+
+      first_idx = line[0...positions.first].strip.empty? ? 1 : 0
+      last_idx = line[(positions.last + 1)..].strip.empty? ? (parts.length - 2) : (parts.length - 1)
+      return line if first_idx > last_idx
+
+      (first_idx..last_idx).each do |idx|
+        parts[idx] = transform_table_cell(parts[idx])
+      end
+
+      rebuilt = parts.join("|")
+      return line unless top_level_pipe_positions(rebuilt).length == positions.length
+
+      if @config.log_rewrites && rebuilt != line
+        $stderr.puts("[ljack rewrite] #{line.inspect} => #{rebuilt.inspect}")
+      end
+      append_corpus_dump(line, rebuilt, rebuilt, nil, nil) if @config.dump_corpus_path && rebuilt != line
+
+      rebuilt
+    end
+
+    def transform_table_cell(raw_cell)
+      return raw_cell unless raw_cell =~ /\A([ \t]*)(.*?)([ \t]*)\z/m
+
+      lead_ws = Regexp.last_match(1)
+      content = Regexp.last_match(2)
+      trail_ws = Regexp.last_match(3)
+      return raw_cell if content.empty?
+
+      # Preserve inline <br> / <br/> tags verbatim and naturalize each sub-block sentence by sentence
+      br_tokens = content.split(TABLE_BR_SPLIT_RE)
+      rewritten_tokens = br_tokens.map do |tok|
+        if tok.match?(/\A#{TABLE_BR_SPLIT_RE}\z/)
+          tok
+        else
+          transform_table_cell_sentences(tok)
+        end
+      end
+      joined = rewritten_tokens.join
+      return raw_cell unless top_level_pipe_positions(joined).empty?
+
+      "#{lead_ws}#{joined}#{trail_ws}"
+    end
+
+    def transform_table_cell_sentences(cell_text)
+      pieces = cell_text.split(TABLE_SENTENCE_SPLIT_RE).reject(&:empty?)
+      return cell_text if pieces.empty?
+
+      cell_ctx = []
+      out = pieces.map do |piece|
+        m = piece.match(/\A([ \t]*)(.*?)([ \t]*)\z/m)
+        p_lead = m[1]
+        p_core = m[2]
+        p_trail = m[3]
+        if p_core.empty?
+          piece
+        else
+          rewritten_core = transform_prose_line(p_core, context: cell_ctx.empty? ? nil : cell_ctx, in_table_cell: true)
+          cleaned_ctx = rewritten_core.strip
+          if cleaned_ctx.length >= 4 && cleaned_ctx.length <= 140
+            cell_ctx << cleaned_ctx
+            cell_ctx.shift while cell_ctx.length > 2
+          end
+          "#{p_lead}#{rewritten_core}#{p_trail}"
+        end
+      end
+      out.join
+    end
+
+    def top_level_pipe_positions(str)
+      positions = []
+      i = 0
+      n = str.length
+      in_ticks = 0
+
+      while i < n
+        ch = str[i]
+        if ch == "\\" && in_ticks == 0
+          i += 2
+          next
+        elsif ch == "`"
+          run = 1
+          run += 1 while (i + run) < n && str[i + run] == "`"
+          if in_ticks == 0
+            in_ticks = run
+          elsif run == in_ticks
+            in_ticks = 0
+          end
+          i += run
+          next
+        elsif ch == "|" && in_ticks == 0
+          positions << i
+        end
+        i += 1
+      end
+
+      positions
     end
 
     def json_payload_line?(stripped)
@@ -214,7 +356,7 @@ module Ljack
       guard_rejection_reason(candidate, masked, placeholders, context: context).nil?
     end
 
-    def guard_rejection_reason(candidate, masked, placeholders, context: nil)
+    def guard_rejection_reason(candidate, masked, placeholders, context: nil, strict_register: false)
       return :empty if candidate.nil? || candidate.strip.empty?
 
       placeholders.each_index do |idx|
@@ -237,7 +379,7 @@ module Ljack
 
       # Preserve polite vs plain/bullet-heading register, while allowing period-terminated
       # noun fragments (e.g. 「254台 × 数十ポートで約1万接続。」「〜確認など。」) to gain a polite predicate
-      return :polite_register_changed if polite_register_violated?(clean_masked, clean_candidate)
+      return :polite_register_changed if polite_register_violated?(clean_masked, clean_candidate, strict: strict_register)
 
       # Preserve request & question speech-act mood (e.g. 「〜ください」 must not turn into 「〜ことがあります」)
       return :request_mood_lost if clean_masked.match?(REQUEST_ENDING_RE) && !clean_candidate.match?(REQUEST_ENDING_RE)
@@ -356,10 +498,11 @@ module Ljack
       false
     end
 
-    def polite_register_violated?(source, candidate)
+    def polite_register_violated?(source, candidate, strict: false)
       src_polite = source.match?(POLITE_ENDING_RE)
       cand_polite = candidate.match?(POLITE_ENDING_RE)
       return false if src_polite == cand_polite
+      return true if strict
 
       return true if src_polite && !cand_polite
 

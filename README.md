@@ -43,12 +43,12 @@ Claude Code (ANTHROPIC_BASE_URL=http://127.0.0.1:8787)
   │
   ▼
 [Async::HTTP::Server / Client (Non-blocking Fibers)]
-  ├─ 非SSEリクエスト・tool_use・thinking・コードフェンス（```/~~~/インデント/4連+）・テーブル行は素通し
-  └─ SSE text_delta を文単位（。！？\n）でバッファリング
+  ├─ 非SSEリクエスト・tool_use・thinking・コードフェンス（```/~~~/インデント/4連+）は素通し
+  └─ SSE text_delta を文単位（。！？\n、テーブル行は行単位）でバッファリング
        │
        ▼
   [Ljack::Pipeline]
-    ├─ Stage 1: Markdown 接頭辞・インデント分離（見出し・テーブル・水平線・JSON ペイロードはスキップ）・インラインコード/URL マスキング
+    ├─ Stage 1: Markdown 接頭辞・テーブルセル分離（短い見出し・表区切り線・水平線・JSON はスキップ）・インラインコード/URL マスキング
     ├─ Stage 2: Ljack::Llm::Client → ローカル llama-server（Metal / CUDA）
     │    • Qwen3-4B-Instruct-2507 (Q6_K) + 専用 LoRA アダプタ
     │    • 直前 1〜2 文のスライディング前文脈参照 + システムプロンプト KV キャッシュ再利用 + n-gram 推測デコード
@@ -59,5 +59,5 @@ Claude Code (ANTHROPIC_BASE_URL=http://127.0.0.1:8787)
 
 ```bash
 cd ~/ljack
-bundle exec rake test
+bundle exec rspec
 ```

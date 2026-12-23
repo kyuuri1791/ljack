@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-require_relative "test_helper"
+require "spec_helper"
 require "async"
 require "async/http/server"
 require "async/http/client"
@@ -8,7 +8,7 @@ require "async/http/endpoint"
 require "protocol/http/body/writable"
 require "socket"
 
-class ProxyE2eTest < Minitest::Test
+RSpec.describe Ljack::Proxy::Server do
   def sse_event(name, payload)
     "event: #{name}\ndata: #{JSON.generate(payload)}\n\n"
   end
@@ -20,7 +20,7 @@ class ProxyE2eTest < Minitest::Test
     port
   end
 
-  def test_end_to_end_sse_proxy_with_local_llm_server
+  it "proxies and rewrites SSE streams end-to-end with a local LLM server" do
     llm_port = allocate_port
     upstream_port = allocate_port
     proxy_port = allocate_port
@@ -116,7 +116,7 @@ class ProxyE2eTest < Minitest::Test
         # 3. Start Ljack Proxy Server
         proxy_ep = Async::HTTP::Endpoint.parse(proxy_url)
         proxy_client = Async::HTTP::Client.new(upstream_ep)
-        proxy = Ljack::Proxy::Server.new(config: config, pipeline: pipeline)
+        proxy = described_class.new(config: config, pipeline: pipeline)
         proxy_server = Async::HTTP::Server.for(proxy_ep) do |req|
           proxy.handle_request(req, proxy_client)
         end
@@ -133,12 +133,12 @@ class ProxyE2eTest < Minitest::Test
         }
 
         resp = client.post("/v1/messages", headers, JSON.generate("stream" => true))
-        assert_equal 200, resp.status
-        assert_includes Array(resp.headers["content-type"]).join(", "), "text/event-stream"
+        expect(resp.status).to eq(200)
+        expect(Array(resp.headers["content-type"]).join(", ")).to include("text/event-stream")
         sse_body_received = resp.read
 
         json_resp = client.get("/v1/models", headers)
-        assert_equal 200, json_resp.status
+        expect(json_resp.status).to eq(200)
         json_body_received = JSON.parse(json_resp.read)
 
         client.close
@@ -151,9 +151,9 @@ class ProxyE2eTest < Minitest::Test
       pipeline.shutdown
     end
 
-    assert_equal ["sk-ant-test-key"], Array(received_headers["x-api-key"])
-    assert_equal ["2023-06-01"], Array(received_headers["anthropic-version"])
-    assert_equal({ "models" => ["claude-sonnet-4"] }, json_body_received)
+    expect(Array(received_headers["x-api-key"])).to eq(["sk-ant-test-key"])
+    expect(Array(received_headers["anthropic-version"])).to eq(["2023-06-01"])
+    expect(json_body_received).to eq({ "models" => ["claude-sonnet-4"] })
 
     parser = Ljack::Sse::Parser.new
     events = parser.feed(sse_body_received) + parser.flush
@@ -164,11 +164,11 @@ class ProxyE2eTest < Minitest::Test
       data.dig("delta", "text") if data.dig("delta", "type") == "text_delta"
     end.join
 
-    assert_includes text, "この機能を使えます。\n"
-    assert_includes text, "# を使用することができます"
-    assert_includes text, "Rails 8.1 を動かすには、(8.0 と同じく) Ruby 3.2.0 以上が必要です。\n"
-    assert_includes text, "設定が必要です。"
-    assert_includes events.map(&:event), "message_stop"
-    assert_equal 3, llm_calls.length
+    expect(text).to include("この機能を使えます。\n")
+    expect(text).to include("# を使用することができます")
+    expect(text).to include("Rails 8.1 を動かすには、(8.0 と同じく) Ruby 3.2.0 以上が必要です。\n")
+    expect(text).to include("設定が必要です。")
+    expect(events.map(&:event)).to include("message_stop")
+    expect(llm_calls.length).to eq(3)
   end
 end

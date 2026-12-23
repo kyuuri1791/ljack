@@ -1,8 +1,8 @@
 # frozen_string_literal: true
 
-require_relative "test_helper"
+require "spec_helper"
 
-class SseStreamRewriterTest < Minitest::Test
+RSpec.describe Ljack::Sse::StreamRewriter do
   def sse(event_name, payload)
     "event: #{event_name}\ndata: #{JSON.generate(payload)}\n\n"
   end
@@ -22,8 +22,8 @@ class SseStreamRewriterTest < Minitest::Test
     ->(s) { s.sub(/\A重要な点として、/, "").gsub("を使用することができます", "を使えます").gsub("することができます", "できます") }
   end
 
-  def test_buffers_split_chunks_until_sentence_delimiter_and_rewrites
-    rewriter = Ljack::Sse::StreamRewriter.new(transformer: stub_transformer)
+  it "buffers split chunks until sentence delimiter and rewrites" do
+    rewriter = described_class.new(transformer: stub_transformer)
 
     chunks = [
       sse("content_block_start", { "type" => "content_block_start", "index" => 0, "content_block" => { "type" => "text", "text" => "" } }),
@@ -37,26 +37,26 @@ class SseStreamRewriterTest < Minitest::Test
     out0 = rewriter.feed(chunks[0])
     out1 = rewriter.feed(chunks[1])
     out2 = rewriter.feed(chunks[2])
-    assert_equal "", out1
-    assert_equal "", out2
+    expect(out1).to eq("")
+    expect(out2).to eq("")
 
     # Once period arrives, full sentence is transformed and emitted
     out3 = rewriter.feed(chunks[3])
     out4 = rewriter.feed(chunks[4]) + rewriter.finish
 
     deltas = collect_text_deltas(out0 + out1 + out2 + out3 + out4)
-    assert_equal ["この機能を使えます。"], deltas
+    expect(deltas).to eq(["この機能を使えます。"])
   end
 
-  def test_bypasses_fenced_code_blocks_and_tool_use
-    rewriter = Ljack::Sse::StreamRewriter.new(transformer: stub_transformer)
+  it "bypasses fenced code blocks and tool_use" do
+    rewriter = described_class.new(transformer: stub_transformer)
 
     raw_stream = +""
     raw_stream << sse("content_block_start", { "type" => "content_block_start", "index" => 0, "content_block" => { "type" => "text", "text" => "" } })
     raw_stream << sse("content_block_delta", { "type" => "content_block_delta", "index" => 0, "delta" => { "type" => "text_delta", "text" => "以下を実行することができます。\n```ruby\n# することができます should stay verbatim\nputs 'ok'\n```\n以上で確認することができます。" } })
     raw_stream << sse("content_block_stop", { "type" => "content_block_stop", "index" => 0 })
     raw_stream << sse("content_block_start", { "type" => "content_block_start", "index" => 1, "content_block" => { "type" => "tool_use", "id" => "toolu_1", "name" => "bash", "input" => {} } })
-    raw_stream << sse("content_block_delta", { "type" => "content_block_delta", "index" => 1, "delta" => { "type" => "input_json_delta", "partial_json" => "{\"cmd\":\"echo することができます\"}" } })
+    raw_stream << sse("content_block_delta", { "type" => "content_block_delta", "index" => 1, "delta" => { "type" => "input_json_delta", "partial_json" => '{"cmd":"echo することができます"}' } })
     raw_stream << sse("content_block_stop", { "type" => "content_block_stop", "index" => 1 })
 
     # Feed in small arbitrary byte chunks to test multi-byte / SSE boundary resilience
@@ -67,9 +67,9 @@ class SseStreamRewriterTest < Minitest::Test
     output << rewriter.finish
 
     text_joined = collect_text_deltas(output).join
-    assert_includes text_joined, "以下を実行できます。\n"
-    assert_includes text_joined, "# することができます should stay verbatim"
-    assert_includes text_joined, "以上で確認できます。"
+    expect(text_joined).to include("以下を実行できます。\n")
+    expect(text_joined).to include("# することができます should stay verbatim")
+    expect(text_joined).to include("以上で確認できます。")
 
     parser = Ljack::Sse::Parser.new
     tool_deltas = (parser.feed(output) + parser.flush).filter_map do |ev|
@@ -78,11 +78,11 @@ class SseStreamRewriterTest < Minitest::Test
       data = JSON.parse(ev.data)
       data.dig("delta", "partial_json") if data.dig("delta", "type") == "input_json_delta"
     end
-    assert_equal ['{"cmd":"echo することができます"}'], tool_deltas
+    expect(tool_deltas).to eq(['{"cmd":"echo することができます"}'])
   end
 
-  def test_bypasses_indented_tilde_and_four_backtick_code_fences
-    rewriter = Ljack::Sse::StreamRewriter.new(transformer: stub_transformer)
+  it "bypasses indented, tilde, and four-backtick code fences" do
+    rewriter = described_class.new(transformer: stub_transformer)
 
     markdown = <<~MD
       - リスト内でも使用することができます。
@@ -110,15 +110,15 @@ class SseStreamRewriterTest < Minitest::Test
     output << rewriter.finish
 
     text = collect_text_deltas(output).join
-    assert_includes text, "- リスト内でも使用できます。\n"
-    assert_includes text, "# indented することができます must stay verbatim"
-    assert_includes text, "# tilde することができます must stay verbatim"
-    assert_includes text, "# nested 4-backtick することができます must stay verbatim"
-    assert_includes text, "フェンス外は確認できます。\n"
+    expect(text).to include("- リスト内でも使用できます。\n")
+    expect(text).to include("# indented することができます must stay verbatim")
+    expect(text).to include("# tilde することができます must stay verbatim")
+    expect(text).to include("# nested 4-backtick することができます must stay verbatim")
+    expect(text).to include("フェンス外は確認できます。\n")
   end
 
-  def test_inline_triple_backticks_do_not_start_code_fence
-    rewriter = Ljack::Sse::StreamRewriter.new(transformer: stub_transformer)
+  it "does not start a code fence on inline triple backticks" do
+    rewriter = described_class.new(transformer: stub_transformer)
 
     markdown = "```inline``` を使用することができます。\n次の行も確認することができます。\n"
     raw_stream = +""
@@ -128,12 +128,13 @@ class SseStreamRewriterTest < Minitest::Test
 
     output = rewriter.feed(raw_stream) + rewriter.finish
     text = collect_text_deltas(output).join
-    assert_includes text, "```inline``` を使えます。\n"
-    assert_includes text, "次の行も確認できます。\n"
+    expect(text).to include("```inline``` を使えます。\n")
+    expect(text).to include("次の行も確認できます。\n")
   end
 
-  def test_bypasses_markdown_table_rows_even_with_periods_in_cells
-    rewriter = Ljack::Sse::StreamRewriter.new(transformer: stub_transformer)
+  it "buffers markdown table rows across cell periods and rewrites cells" do
+    pipeline = Ljack::Pipeline.new(Ljack::Config.new, rewriter: stub_transformer)
+    rewriter = described_class.new(transformer: pipeline.method(:transform))
 
     markdown = <<~MD
       以下を使用することができます。
@@ -154,21 +155,21 @@ class SseStreamRewriterTest < Minitest::Test
     output << rewriter.finish
 
     text = collect_text_deltas(output).join
-    assert_includes text, "以下を使えます。\n"
-    assert_includes text, "| 言語 | 役割 | 例 |\n"
-    assert_includes text, "|---|---|---|\n"
-    assert_includes text, "| HTML | 中身と構造。使用することができます | 「これは見出し」 |\n"
-    assert_includes text, "| CSS | 見た目 | 「見出しは赤で大きく」 |\n"
-    assert_includes text, "表の後も確認できます。\n"
+    expect(text).to include("以下を使えます。\n")
+    expect(text).to include("| 言語 | 役割 | 例 |\n")
+    expect(text).to include("|---|---|---|\n")
+    expect(text).to include("| HTML | 中身と構造。使用できます | 「これは見出し」 |\n")
+    expect(text).to include("| CSS | 見た目 | 「見出しは赤で大きく」 |\n")
+    expect(text).to include("表の後も確認できます。\n")
   end
 
-  def test_passes_sliding_context_and_resets_on_blank_line
+  it "passes sliding context and resets on blank line" do
     received = []
     ctx_transformer = lambda do |s, context: nil|
       received << [s, context]
       s.sub("を使用することができます", "を使えます")
     end
-    rewriter = Ljack::Sse::StreamRewriter.new(transformer: ctx_transformer, context_sentences: 2)
+    rewriter = described_class.new(transformer: ctx_transformer, context_sentences: 2)
 
     markdown = "1文目を使用することができます。2文目です。3文目です。\n\n別段落の1文目です。"
     raw_stream = +""
@@ -179,9 +180,9 @@ class SseStreamRewriterTest < Minitest::Test
     rewriter.feed(raw_stream)
     rewriter.finish
 
-    assert_equal ["1文目を使用することができます。", nil], received[0]
-    assert_equal ["2文目です。", ["1文目を使えます。"]], received[1]
-    assert_equal ["3文目です。", ["1文目を使えます。", "2文目です。"]], received[2]
-    assert_equal ["別段落の1文目です。", nil], received[3]
+    expect(received[0]).to eq(["1文目を使用することができます。", nil])
+    expect(received[1]).to eq(["2文目です。", ["1文目を使えます。"]])
+    expect(received[2]).to eq(["3文目です。", ["1文目を使えます。", "2文目です。"]])
+    expect(received[3]).to eq(["別段落の1文目です。", nil])
   end
 end
