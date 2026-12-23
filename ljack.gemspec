@@ -8,7 +8,7 @@ Gem::Specification.new do |spec|
   spec.authors = ["kyuuri1791"]
   spec.homepage = "https://github.com/kyuuri1791/ljack"
   spec.summary = "Local async SSE reverse proxy for naturalizing Japanese output via local LLM"
-  spec.description = "Intercepts Anthropic SSE streams via ANTHROPIC_BASE_URL and naturalizes English-translated Japanese text in real time using a local llama-server (Apple Silicon Metal / NVIDIA CUDA) with a fine-tuned LoRA adapter."
+  spec.description = "Intercepts Anthropic Messages SSE/JSON responses via ANTHROPIC_BASE_URL and naturalizes Japanese prose across chat responses, MCP tools (e.g. esa, Slack, Notion, GitHub), Markdown file writes/edits, and gh/git descriptions in real time using a local llama-server (Metal / CUDA) with a fine-tuned LoRA adapter."
   spec.license = "MIT"
   spec.required_ruby_version = ">= 3.2.0"
 

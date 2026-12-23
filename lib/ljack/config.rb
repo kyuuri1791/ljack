@@ -25,6 +25,7 @@ module Ljack
                   :sentence_delimiters,
                   :max_buffer_chars,
                   :context_sentences,
+                  :rewrite_tools,
                   :log_rewrites,
                   :dump_corpus_path
 
@@ -45,6 +46,7 @@ module Ljack
       sentence_delimiters: /[。！？\n]/,
       max_buffer_chars: 400,
       context_sentences: 2,
+      rewrite_tools: true,
       log_rewrites: false,
       dump_corpus_path: nil
     )
@@ -64,6 +66,7 @@ module Ljack
       @sentence_delimiters = sentence_delimiters
       @max_buffer_chars = max_buffer_chars
       @context_sentences = context_sentences
+      @rewrite_tools = rewrite_tools
       @log_rewrites = log_rewrites
       @dump_corpus_path = dump_corpus_path
     end

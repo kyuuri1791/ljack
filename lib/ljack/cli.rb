@@ -3,6 +3,7 @@
 require "optparse"
 require_relative "config"
 require_relative "llm/server_manager"
+require_relative "markdown/stream_rewriter"
 require_relative "pipeline"
 require_relative "proxy/server"
 
@@ -88,7 +89,13 @@ module Ljack
 
         pipeline = Ljack::Pipeline.new(config)
         t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-        out = pipeline.transform(text)
+        out = Ljack::Markdown::StreamRewriter.rewrite(
+          text,
+          transformer: ->(seg, context: nil) { pipeline.transform(seg, context: context) },
+          delimiters: config.sentence_delimiters,
+          max_buffer_chars: config.max_buffer_chars,
+          context_sentences: config.context_sentences
+        )
         dt_ms = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0) * 1000.0).round(2)
         puts out
         $stderr.puts "[ljack] transformed in #{dt_ms} ms"
@@ -168,6 +175,7 @@ module Ljack
         o.on("--llama-server PATH", "Path to llama-server binary (auto-detected by default)") { |v| opts[:llama_server_bin] = v }
         o.on("--llama-port PORT", Integer, "Port for managed llama-server (default: auto free port)") { |v| opts[:llama_port] = v }
         o.on("--[no-]spec", "Enable/disable ngram-simple speculative decoding on llama-server (default: true)") { |v| opts[:speculative_decoding] = v }
+        o.on("--[no-]rewrite-tools", "Enable/disable naturalizing MCP, .md Write/Edit, and gh/git tool arguments (default: true)") { |v| opts[:rewrite_tools] = v }
         o.on("--log-rewrites", "Log rewritten and guard-rejected segments to stderr") { opts[:log_rewrites] = true }
         o.on("--dump-corpus FILE", "Append observed Japanese sentences and rewrites as JSONL to FILE") { |v| opts[:dump_corpus_path] = v }
         o.on("-h", "--help", "Show help") do

@@ -40,6 +40,7 @@ RSpec.describe Ljack::Proxy::Server do
     received_headers = {}
     llm_calls = []
     sse_body_received = nil
+    non_stream_msg_received = nil
     json_body_received = nil
 
     begin
@@ -78,6 +79,30 @@ RSpec.describe Ljack::Proxy::Server do
           received_headers["anthropic-version"] = req.headers["anthropic-version"]
 
           if req.path == "/v1/messages"
+            req_json = JSON.parse(req.body.join)
+            if req_json["stream"] == false
+              msg_payload = {
+                "id" => "msg_sync_1",
+                "type" => "message",
+                "role" => "assistant",
+                "content" => [
+                  { "type" => "thinking", "thinking" => "設定を行う必要があります。", "signature" => "sig_untouched_123" },
+                  { "type" => "text", "text" => "重要な点として、この機能を使用することができます。" },
+                  {
+                    "type" => "tool_use",
+                    "id" => "toolu_sync_1",
+                    "name" => "mcp__esa__update_post",
+                    "input" => { "category" => "開発/設計", "body_md" => "設定を行う必要があります。" }
+                  }
+                ]
+              }
+              next Protocol::HTTP::Response[
+                200,
+                { "content-type" => "application/json" },
+                [JSON.generate(msg_payload)]
+              ]
+            end
+
             body = Protocol::HTTP::Body::Writable.new
             task.async do
               events = [
@@ -89,6 +114,9 @@ RSpec.describe Ljack::Proxy::Server do
                 sse_event("content_block_delta", { "type" => "content_block_delta", "index" => 0, "delta" => { "type" => "text_delta", "text" => "Rails 8.1 には Ruby 3.2.0 以上が必要です(8.0 と同じ)。\n" } }),
                 sse_event("content_block_delta", { "type" => "content_block_delta", "index" => 0, "delta" => { "type" => "text_delta", "text" => "設定を行う必要があります。" } }),
                 sse_event("content_block_stop", { "type" => "content_block_stop", "index" => 0 }),
+                sse_event("content_block_start", { "type" => "content_block_start", "index" => 1, "content_block" => { "type" => "tool_use", "id" => "toolu_esa_1", "name" => "mcp__esa__create_post", "input" => {} } }),
+                sse_event("content_block_delta", { "type" => "content_block_delta", "index" => 1, "delta" => { "type" => "input_json_delta", "partial_json" => '{"category":"開発/設計","body_md":"重要な点として、この機能を使用することができます。"}' } }),
+                sse_event("content_block_stop", { "type" => "content_block_stop", "index" => 1 }),
                 sse_event("message_stop", { "type" => "message_stop" })
               ]
               events.each do |ev|
@@ -137,6 +165,10 @@ RSpec.describe Ljack::Proxy::Server do
         expect(Array(resp.headers["content-type"]).join(", ")).to include("text/event-stream")
         sse_body_received = resp.read
 
+        sync_resp = client.post("/v1/messages", headers, JSON.generate("stream" => false))
+        expect(sync_resp.status).to eq(200)
+        non_stream_msg_received = JSON.parse(sync_resp.read)
+
         json_resp = client.get("/v1/models", headers)
         expect(json_resp.status).to eq(200)
         json_body_received = JSON.parse(json_resp.read)
@@ -164,11 +196,27 @@ RSpec.describe Ljack::Proxy::Server do
       data.dig("delta", "text") if data.dig("delta", "type") == "text_delta"
     end.join
 
+    tool_json = events.filter_map do |ev|
+      next unless ev.event == "content_block_delta"
+
+      data = JSON.parse(ev.data)
+      data.dig("delta", "partial_json") if data.dig("delta", "type") == "input_json_delta"
+    end.join
+
     expect(text).to include("この機能を使えます。\n")
     expect(text).to include("# を使用することができます")
     expect(text).to include("Rails 8.1 を動かすには、(8.0 と同じく) Ruby 3.2.0 以上が必要です。\n")
     expect(text).to include("設定が必要です。")
+    expect(JSON.parse(tool_json)).to eq({ "category" => "開発/設計", "body_md" => "この機能を使えます。" })
     expect(events.map(&:event)).to include("message_stop")
-    expect(llm_calls.length).to eq(3)
+
+    expect(non_stream_msg_received["content"][0]).to eq(
+      { "type" => "thinking", "thinking" => "設定を行う必要があります。", "signature" => "sig_untouched_123" }
+    )
+    expect(non_stream_msg_received["content"][1]["text"]).to eq("この機能を使えます。")
+    expect(non_stream_msg_received["content"][2]["input"]).to eq(
+      { "category" => "開発/設計", "body_md" => "設定が必要です。" }
+    )
+    expect(llm_calls.length).to eq(6)
   end
 end

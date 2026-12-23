@@ -40,8 +40,15 @@ Claude Code (ANTHROPIC_BASE_URL=http://127.0.0.1:8787)
   │
   ▼
 [Async::HTTP::Server / Client (Non-blocking Fibers)]
-  ├─ 非SSEリクエスト・tool_use・thinking・コードフェンス（```/~~~/インデント/4連+）は素通し
-  └─ SSE text_delta を文単位（。！？\n、テーブル行は行単位）でバッファリング
+  ├─ thinking・コードファイル編集・内部検索ツール・通常のシェルコマンドは素通し
+  ├─ チャット応答（SSE text_delta / 非SSE JSON）
+  ├─ MCP ツール引数（esa の記事タイトル/body_md/message、Slack、Notion、GitHub 等）をストリーミング JSON 校正
+  ├─ 対話・プラン・ドキュメント（AskUserQuestion、ExitPlanMode、.md/.mdx/.txt の Write / Edit）
+  └─ Bash の PR / Issue / Commit 本文（gh pr/issue/release の --title/--body・ヒアドキュメント、git commit -m）
+       │
+       ▼
+  [Ljack::Markdown::StreamRewriter]
+    └─ 文単位（。！？\n、テーブル行は行単位）バッファリング・コードフェンス（```/~~~/インデント/4連+）保護
        │
        ▼
   [Ljack::Pipeline]

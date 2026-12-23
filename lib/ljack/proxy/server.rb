@@ -9,10 +9,12 @@ require "protocol/http/body/writable"
 require "protocol/http/body/buffered"
 
 require_relative "../sse/stream_rewriter"
+require_relative "../tools/policy"
+require_relative "message_rewriter"
 
 module Ljack
   module Proxy
-    # Non-blocking Async::HTTP reverse proxy for Anthropic Messages SSE streams.
+    # Non-blocking Async::HTTP reverse proxy for Anthropic Messages SSE and JSON responses.
     #
     # Point Claude Code at it via:
     #   ANTHROPIC_BASE_URL=http://127.0.0.1:8787 claude
@@ -59,6 +61,13 @@ module Ljack
         upstream_headers = build_upstream_headers(request.headers)
         request_body_bytes = request.body ? request.body.join : nil
         upstream_body = request_body_bytes ? Protocol::HTTP::Body::Buffered.wrap(request_body_bytes) : nil
+        is_messages_api = messages_endpoint?(request.path)
+
+        tool_policy = if is_messages_api
+                        Ljack::Tools::Policy.from_request_body(request_body_bytes, enabled: @config.rewrite_tools)
+                      else
+                        Ljack::Tools::Policy.new(enabled: false)
+                      end
 
         upstream_request = Protocol::HTTP::Request.new(
           @upstream_endpoint.scheme,
@@ -74,7 +83,9 @@ module Ljack
         content_type = Array(upstream_response.headers["content-type"]).join(", ")
 
         if sse_response?(content_type)
-          stream_sse_response(upstream_response)
+          stream_sse_response(upstream_response, tool_policy: tool_policy)
+        elsif is_messages_api && upstream_response.status == 200 && json_response?(content_type)
+          rewrite_json_message_response(upstream_response, tool_policy: tool_policy)
         else
           passthrough_response(upstream_response)
         end
@@ -89,11 +100,22 @@ module Ljack
 
       private
 
+      def messages_endpoint?(path)
+        return false unless path.is_a?(String)
+
+        clean_path = path.split("?", 2).first
+        clean_path == "/v1/messages"
+      end
+
       def sse_response?(content_type)
         content_type.downcase.include?("text/event-stream")
       end
 
-      def stream_sse_response(upstream_response)
+      def json_response?(content_type)
+        content_type.downcase.include?("application/json")
+      end
+
+      def stream_sse_response(upstream_response, tool_policy:)
         downstream_headers = filter_response_headers(upstream_response.headers, strip_length: true)
         downstream_headers["cache-control"] ||= "no-cache"
         downstream_body = Protocol::HTTP::Body::Writable.new
@@ -102,7 +124,8 @@ module Ljack
           transformer: ->(segment, context: nil) { @pipeline.transform(segment, context: context) },
           delimiters: @config.sentence_delimiters,
           max_buffer_chars: @config.max_buffer_chars,
-          context_sentences: @config.context_sentences
+          context_sentences: @config.context_sentences,
+          tool_policy: tool_policy
         )
 
         Async::Task.current.async do
@@ -126,6 +149,24 @@ module Ljack
         Protocol::HTTP::Response[upstream_response.status, downstream_headers, downstream_body]
       end
 
+      def rewrite_json_message_response(upstream_response, tool_policy:)
+        body_bytes = upstream_response.body ? upstream_response.body.join : nil
+        upstream_response.body&.close
+
+        rewriter = MessageRewriter.new(
+          transformer: ->(segment, context: nil) { @pipeline.transform(segment, context: context) },
+          delimiters: @config.sentence_delimiters,
+          max_buffer_chars: @config.max_buffer_chars,
+          context_sentences: @config.context_sentences,
+          tool_policy: tool_policy
+        )
+        rewritten_bytes = rewriter.rewrite_body(body_bytes)
+        downstream_headers = filter_response_headers(upstream_response.headers, strip_length: true)
+        downstream_body = rewritten_bytes ? Protocol::HTTP::Body::Buffered.wrap(rewritten_bytes) : nil
+
+        Protocol::HTTP::Response[upstream_response.status, downstream_headers, downstream_body]
+      end
+
       def passthrough_response(upstream_response)
         downstream_headers = filter_response_headers(upstream_response.headers, strip_length: false)
         body_bytes = upstream_response.body ? upstream_response.body.join : nil
@@ -145,7 +186,7 @@ module Ljack
 
           out.add(key, value)
         end
-        # Request uncompressed stream so we can parse & rewrite SSE cleanly
+        # Request uncompressed stream so we can parse & rewrite SSE/JSON cleanly
         out["accept-encoding"] = "identity"
         out
       end

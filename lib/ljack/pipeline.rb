@@ -125,7 +125,7 @@ module Ljack
       if candidate.is_a?(String)
         candidate = candidate.gsub(/`(__LJACK_PH_\d+__)`/, '\1')
         candidate = candidate.gsub(/[\r\n]+/, " ") if in_table_cell
-        if (is_heading || in_table_cell) && !masked.rstrip.end_with?("。")
+        if !masked.rstrip.match?(/[。！？!?]\z/)
           candidate = candidate.sub(/。\z/, "")
         end
       end
