@@ -10,10 +10,7 @@ Ruby 3.2 以上が必要です（Apple Silicon Mac M2 以降、または Linux /
 
 ```bash
 # 1. gem をインストール
-git clone https://github.com/kyuuri1791/ljack.git
-cd ljack
-bundle install
-bundle exec rake install
+gem install ljack
 
 # 2. プロキシ起動（初回のみ llama-server・ベースモデル・専用 LoRA を ~/.cache/ljack/ へ自動取得、2回目以降はオフライン起動）
 ljack serve --log-rewrites

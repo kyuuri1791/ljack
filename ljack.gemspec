@@ -12,11 +12,14 @@ Gem::Specification.new do |spec|
   spec.license = "MIT"
   spec.required_ruby_version = ">= 3.2.0"
 
+  spec.metadata["bug_tracker_uri"] = "#{spec.homepage}/issues"
+  spec.metadata["changelog_uri"] = "#{spec.homepage}/releases"
+
   spec.files = Dir.glob("{lib,exe}/**/*") + %w[README.md LICENSE.txt]
   spec.bindir = "exe"
   spec.executables = ["ljack"]
   spec.require_paths = ["lib"]
 
-  spec.add_dependency "async", ">= 2.0"
-  spec.add_dependency "async-http", ">= 0.80"
+  spec.add_dependency "async", "~> 2.0"
+  spec.add_dependency "async-http", "~> 0.80"
 end
