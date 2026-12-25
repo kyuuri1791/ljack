@@ -23,6 +23,7 @@ module Ljack
       DEFAULT_MODEL_URL = "https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/main/Qwen3-4B-Instruct-2507-Q6_K.gguf"
       DEFAULT_MODEL_LABEL = "Qwen3-4B-Instruct-2507 (Q6_K, ~3.1GB)"
       DEFAULT_LORA_ASSET = "ljack-qwen3-4b-lora.gguf"
+      DEFAULT_LORA_SHA256 = "1085f5fdad7a0dbb6b36de8f49c257ff55508ef45f7c8934420e27131c261173"
 
       CTX_SIZE = 1024
       DEFAULT_STARTUP_TIMEOUT = 120
@@ -147,6 +148,19 @@ module Ljack
           File.join(lora_cache_dir, asset)
         end
 
+        def expected_lora_sha256
+          DEFAULT_LORA_SHA256
+        end
+
+        def lora_cache_current?(path)
+          return false unless File.file?(path)
+
+          expected = expected_lora_sha256
+          return true if expected.nil? || expected.empty?
+
+          Digest::SHA256.file(path).hexdigest == expected
+        end
+
         def macos?
           RUBY_PLATFORM.include?("darwin")
         end
@@ -185,25 +199,13 @@ module Ljack
           extra_paths.find { |path| File.executable?(path) && !File.directory?(path) }
         end
 
-        def resolve_model_spec(model_arg = nil)
-          if model_arg.nil? || model_arg.strip.empty?
-            return ModelSpec.new(
-              filename: DEFAULT_MODEL_FILENAME,
-              download_url: DEFAULT_MODEL_URL,
-              local_path: File.join(models_cache_dir, DEFAULT_MODEL_FILENAME),
-              label: DEFAULT_MODEL_LABEL,
-              default_lora_asset: DEFAULT_LORA_ASSET
-            )
-          end
-
-          expanded = File.expand_path(model_arg.strip)
-          name = File.basename(expanded)
+        def resolve_model_spec
           ModelSpec.new(
-            filename: name,
-            download_url: nil,
-            local_path: expanded,
-            label: name,
-            default_lora_asset: nil
+            filename: DEFAULT_MODEL_FILENAME,
+            download_url: DEFAULT_MODEL_URL,
+            local_path: File.join(models_cache_dir, DEFAULT_MODEL_FILENAME),
+            label: DEFAULT_MODEL_LABEL,
+            default_lora_asset: DEFAULT_LORA_ASSET
           )
         end
 
@@ -251,10 +253,6 @@ module Ljack
           dest_path = model_spec.local_path
           return dest_path if File.file?(dest_path) && !force
 
-          unless model_spec.download_url
-            raise Ljack::Error, "No download URL for custom model path: #{dest_path}"
-          end
-
           FileUtils.mkdir_p(File.dirname(dest_path))
           tmp_path = "#{dest_path}.#{Process.pid}.tmp"
 
@@ -270,7 +268,7 @@ module Ljack
         end
 
         def download_lora!(asset: DEFAULT_LORA_ASSET, repo: Config::DEFAULT_LORA_REPO, dest_path: default_lora_path(asset), tag: "v#{Ljack::VERSION}", force: false, io: $stderr)
-          return dest_path if File.file?(dest_path) && !force
+          return dest_path if lora_cache_current?(dest_path) && !force
 
           candidate_urls = []
           candidate_urls << lora_release_url(repo: repo, asset: asset, tag: tag) if tag && !tag.empty?
@@ -325,15 +323,11 @@ module Ljack
         end
 
         def missing_model_message(model_spec)
-          if model_spec.download_url
-            <<~MSG
-              [ljack] Base model not found at #{model_spec.local_path}.
-                Download required assets with:
-                  ljack setup
-            MSG
-          else
-            "[ljack] Specified model file not found: #{model_spec.local_path}"
-          end
+          <<~MSG
+            [ljack] Base model not found at #{model_spec.local_path}.
+              Download required assets with:
+                ljack setup
+          MSG
         end
 
         def missing_lora_message(path)
@@ -564,12 +558,8 @@ module Ljack
       end
 
       def ensure_model!
-        spec = self.class.resolve_model_spec(@config.llm_model)
+        spec = self.class.resolve_model_spec
         return spec if File.file?(spec.local_path)
-
-        unless spec.download_url
-          raise Ljack::Error, self.class.missing_model_message(spec)
-        end
 
         @io&.puts("[ljack] First-time setup: base model not cached; downloading to #{spec.local_path} ...")
         self.class.download_model!(spec, force: false, io: @io)
@@ -577,22 +567,19 @@ module Ljack
       end
 
       def ensure_lora!
-        if @config.lora_path && !@config.lora_path.strip.empty?
-          expanded = File.expand_path(@config.lora_path)
-          unless File.file?(expanded)
-            raise Ljack::Error, "Specified LoRA adapter file not found: #{expanded}"
-          end
-          return expanded
-        end
-
         asset = @model_spec.default_lora_asset
         return nil unless asset
 
         cached = self.class.default_lora_path(asset)
-        return cached if File.file?(cached)
+        return cached if self.class.lora_cache_current?(cached)
 
-        @io&.puts("[ljack] First-time setup: LoRA adapter not cached; downloading to #{cached} ...")
-        self.class.download_lora!(asset: asset, repo: @config.lora_repo, dest_path: cached, force: false, io: @io)
+        if File.file?(cached)
+          @io&.puts("[ljack] Updating cached LoRA adapter for ljack v#{Ljack::VERSION} ...")
+          self.class.download_lora!(asset: asset, repo: @config.lora_repo, dest_path: cached, force: true, io: @io)
+        else
+          @io&.puts("[ljack] First-time setup: LoRA adapter not cached; downloading to #{cached} ...")
+          self.class.download_lora!(asset: asset, repo: @config.lora_repo, dest_path: cached, force: false, io: @io)
+        end
       end
 
       def allocate_free_port

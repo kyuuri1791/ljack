@@ -12,18 +12,16 @@ module Ljack
     # - Supports `initial_fence: { char: "`", len: 3 }` for partial `Edit` patches that
     #   begin inside an already-open code fence in an existing Markdown file.
     class StreamRewriter
-      MAX_CONTEXT_CHARS = 180
       MAX_TABLE_ROW_CHARS = 4096
       OPEN_FENCE_LINE_RE = /\A[ \t]*(`{3,}|~{3,})([^\r\n]*)\r?\z/
 
-      def self.rewrite(text, transformer:, delimiters: /[。！？\n]/, max_buffer_chars: 400, context_sentences: 2, initial_fence: nil)
+      def self.rewrite(text, transformer:, delimiters: /[。！？\n]/, max_buffer_chars: 400, initial_fence: nil)
         return text if text.nil? || text.empty?
 
         rewriter = new(
           transformer: transformer,
           delimiters: delimiters,
           max_buffer_chars: max_buffer_chars,
-          context_sentences: context_sentences,
           initial_fence: initial_fence
         )
         rewriter.feed(text) + rewriter.finish
@@ -69,12 +67,10 @@ module Ljack
         in_fence ? { char: fence_char, len: fence_len } : nil
       end
 
-      def initialize(transformer:, delimiters: /[。！？\n]/, max_buffer_chars: 400, context_sentences: 2, initial_fence: nil)
+      def initialize(transformer:, delimiters: /[。！？\n]/, max_buffer_chars: 400, initial_fence: nil)
         @transformer = transformer
         @delimiters = delimiters
         @max_buffer_chars = max_buffer_chars
-        @context_sentences = context_sentences.to_i
-        @accepts_context = transformer_accepts_context?(transformer)
 
         reset!(initial_fence: initial_fence)
       end
@@ -89,8 +85,6 @@ module Ljack
         @close_phase = :indent
         @close_buf = +""
         @close_count = 0
-        @recent_sentences = []
-        @consecutive_newlines = 0
 
         if initial_fence && initial_fence[:char] && initial_fence[:len].to_i >= 3
           @in_code_fence = true
@@ -161,7 +155,6 @@ module Ljack
             output << flush_prose_buffer!
             @buffer << @pending_indent << ch
             @pending_indent.clear
-            @consecutive_newlines = 0
             @line_phase = :table_row
             return output
           else
@@ -176,7 +169,6 @@ module Ljack
         if @line_phase == :table_row
           @buffer << ch
           if ch == "\n"
-            @consecutive_newlines = 1
             @line_phase = :indent
             return flush_prose_buffer!
           elsif @buffer.length >= MAX_TABLE_ROW_CHARS
@@ -251,12 +243,8 @@ module Ljack
       def append_prose_char(ch)
         @buffer << ch
         if ch == "\n"
-          @consecutive_newlines += 1
-          @recent_sentences.clear if @consecutive_newlines >= 2
           @line_phase = :indent
           return flush_prose_buffer!
-        elsif ch != "\r" && ch != " " && ch != "\t"
-          @consecutive_newlines = 0
         end
 
         if unclosed_pipe_table_line?(@buffer)
@@ -267,6 +255,9 @@ module Ljack
           flush_prose_buffer!
         elsif ch.match?(@delimiters) && !inside_inline_span?(@buffer)
           flush_prose_buffer!
+        elsif ch == "*" && @buffer.end_with?("**") && @buffer.length >= 4 &&
+              @buffer[-3].match?(@delimiters) && !inside_inline_span?(@buffer)
+          flush_prose_buffer!
         else
           ""
         end
@@ -276,6 +267,8 @@ module Ljack
         in_ticks = 0
         single_quote_depth = 0
         double_quote_depth = 0
+        paren_depth = 0
+        in_bold = false
         i = 0
         n = buf.length
 
@@ -292,6 +285,12 @@ module Ljack
             i += run
             next
           elsif in_ticks == 0
+            if ch == "*" && buf[i + 1] == "*"
+              in_bold = !in_bold
+              i += 2
+              next
+            end
+
             case ch
             when "「"
               single_quote_depth += 1
@@ -301,12 +300,16 @@ module Ljack
               double_quote_depth += 1
             when "』"
               double_quote_depth -= 1 if double_quote_depth > 0
+            when "(", "（"
+              paren_depth += 1
+            when ")", "）"
+              paren_depth -= 1 if paren_depth > 0
             end
           end
           i += 1
         end
 
-        in_ticks > 0 || single_quote_depth > 0 || double_quote_depth > 0
+        in_ticks > 0 || single_quote_depth > 0 || double_quote_depth > 0 || paren_depth > 0 || in_bold
       end
 
       def unclosed_pipe_table_line?(buf)
@@ -399,43 +402,10 @@ module Ljack
           trailing = Regexp.last_match(2)
           return segment if body.strip.empty?
 
-          transformed = invoke_transformer(body)
-          record_context_sentence(transformed)
-          "#{transformed}#{trailing}"
+          "#{@transformer.call(body)}#{trailing}"
         else
-          transformed = invoke_transformer(segment)
-          record_context_sentence(transformed)
-          transformed
+          @transformer.call(segment)
         end
-      end
-
-      def invoke_transformer(body)
-        if @accepts_context && @context_sentences > 0 && !@recent_sentences.empty?
-          @transformer.call(body, context: @recent_sentences.dup)
-        else
-          @transformer.call(body)
-        end
-      end
-
-      def record_context_sentence(line)
-        return if @context_sentences <= 0
-
-        cleaned = line.to_s.strip
-        return if cleaned.length < 4 || cleaned.length > 140
-        return if cleaned.start_with?("|", "---", "***", "{", "[")
-        return if cleaned.gsub(/`+[^`]*`+/, "").count("|") >= 2
-
-        @recent_sentences << cleaned
-        @recent_sentences.shift while @recent_sentences.length > @context_sentences
-        while @recent_sentences.length > 1 && @recent_sentences.sum(&:length) > MAX_CONTEXT_CHARS
-          @recent_sentences.shift
-        end
-      end
-
-      def transformer_accepts_context?(callable)
-        return false unless callable.respond_to?(:parameters)
-
-        callable.parameters.any? { |type, name| type == :keyrest || ((type == :key || type == :keyreq) && name == :context) }
       end
 
       def clear_pending_fence!

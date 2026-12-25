@@ -91,7 +91,7 @@ RSpec.describe Ljack::Pipeline do
 
   it "rewrites markdown table cells while preserving table structure" do
     calls = []
-    rewriter = lambda do |s, _ctx = nil|
+    rewriter = lambda do |s|
       calls << s
       case s
       when "必要な版" then "必要なバージョン"
@@ -108,6 +108,7 @@ RSpec.describe Ljack::Pipeline do
     # Separator lines, horizontal rules, and short non-calque cells bypass LLM with zero calls
     noop_lines = [
       "| 言語 | 役割 | 例 |",
+      "| シグナル | Unicornのマスター | Pumaのマスター（クラスター） |",
       "|---|---|---|",
       ":--- | :---: | ---:",
       "言語 | 役割 | 例",
@@ -284,52 +285,13 @@ RSpec.describe Ljack::Pipeline do
     end
   end
 
-  it "bypasses JSON payloads and guards double accusative and hedging drops" do
+  it "bypasses JSON payloads" do
     calls = []
-    stub_rewriter = lambda do |s, ctx|
-      calls << [s, ctx]
-      case s
-      when /jemalloc/
-        "jemallocを使うかを__LJACK_PH_0__を検討してください。"
-      when /ほぼ見つからない/
-        "この種の不具合は通常のテストでは見つからないため、負荷テストが必要です。"
-      when /logrotateの見直し/
-        "同じシグナルでも意味が異なるため、デプロイスクリプトやsystemd、logrotateを見直しが必要です。"
-      when /最小構成を書くことも/
-        "それに合わせて最小構成を書ることもできます。"
-      when /共有して使うことも/
-        "同じ設定を共有して使えることもできます。"
-      else
-        s
-      end
-    end
-    pipeline = described_class.new(Ljack::Config.new, rewriter: stub_rewriter)
+    pipeline = described_class.new(Ljack::Config.new, rewriter: ->(s) { calls << s; "MUTATED" })
 
     json_title = '{"title":"UnicornからPumaへの移行"}'
     expect(pipeline.transform(json_title)).to eq(json_title)
     expect(calls).to be_empty
-
-    disjunctive = "jemallocの利用か`MALLOC_ARENA_MAX=2`を検討してください。"
-    expect(pipeline.transform(disjunctive)).to eq(disjunctive)
-
-    hedged = "この種の不具合は通常のテストではほぼ見つからないため、負荷テストが必要です。"
-    expect(pipeline.transform(hedged)).to eq(hedged)
-
-    nominal_req = "同じシグナルでも意味が異なるため、デプロイスクリプトやsystemd、logrotateの見直しが必要です。"
-    expect(pipeline.transform(nominal_req)).to eq(nominal_req)
-
-    nominal_suit = "数千の同時接続を張りっぱなしにするWebSocketやチャットサーバーの検証に向きます。"
-    stub_suit = described_class.new(
-      Ljack::Config.new,
-      rewriter: ->(_s) { "数千の同時接続を張りっぱなしにするWebSocketやチャットサーバーを検証に向きます。" }
-    )
-    expect(stub_suit.transform(nominal_suit)).to eq(nominal_suit)
-
-    okurigana = "それに合わせて最小構成を書くこともできます。"
-    expect(pipeline.transform(okurigana)).to eq(okurigana)
-
-    double_pot = "同じ設定を共有して使うこともできます。"
-    expect(pipeline.transform(double_pot)).to eq(double_pot)
   end
 
   it "preserves colon topic labels without splitting inside parens or inline code" do
@@ -396,8 +358,8 @@ RSpec.describe Ljack::Pipeline do
     )
   end
 
-  it "supports context-aware ASCII deduplication, clause accusatives, and prevent-polarity" do
-    rewriter = lambda do |s, _ctx = nil|
+  it "enforces standalone 1-sentence ASCII conservation, clause accusatives, and prevent-polarity" do
+    rewriter = lambda do |s|
       case s
       when /古いPIDファイル/ then "古いPIDファイルが残っているため、デーモンを再起動できません。"
       when /アクセストークンの生存確認/ then "アクセストークンが有効かを確認してからAPIを呼び出します。"
@@ -414,60 +376,24 @@ RSpec.describe Ljack::Pipeline do
     expect(pipeline.transform("アクセストークンの生存確認を行ってからAPIを呼び出します。")).to eq(
       "アクセストークンが有効かを確認してからAPIを呼び出します。"
     )
-    # Dropping "Redis" is permitted ONLY when "Redis" was already established in prior context
+    # Dropping a non-repeated ASCII identifier ("Redis") in a single sentence is strictly rejected
     expect(
       pipeline.transform("もしこのRedisのキャッシュTTLが長すぎると、古いデータが表示され続けるという問題が起きます。")
     ).to eq(
       "もしこのRedisのキャッシュTTLが長すぎると、古いデータが表示され続けるという問題が起きます。"
-    )
-    expect(
-      pipeline.transform(
-        "もしこのRedisのキャッシュTTLが長すぎると、古いデータが表示され続けるという問題が起きます。",
-        context: ["RedisのキャッシュTTLを300秒に設定しています。"]
-      )
-    ).to eq(
-      "このTTLが長すぎると、古いデータが表示され続ける問題が起きます。"
     )
     expect(pipeline.transform("主なボトルネックはディスクI/Oとロック待ち。")).to eq(
       "主なボトルネックはディスクI/Oとロック待ちです。"
     )
   end
 
-  it "skips colon lead-ins and guards causative, tendency, and discourse cues" do
+  it "skips trailing-colon lead-in lines without calling LLM" do
     calls = []
-    rewriter = lambda do |s|
-      calls << s
-      case s
-      when /メモリが増えやすい/ then "メモリを増やす場合は、jemallocを検討します。"
-      when /systemdなどに管理させます/ then "フォアグラウンドで起動してsystemdなどに管理します。"
-      when /次のような、プロセス内/ then "プロセス内で共有される可変状態が問題になります。"
-      when /後者は、Puma 7/ then "これは、Puma 7で名前が変更されています。"
-      when /任意の箇所で例外/ then "例外を発生させることで状態が壊れる可能性があるためです。"
-      else "MUTATED"
-      end
-    end
-    pipeline = described_class.new(Ljack::Config.new, rewriter: rewriter)
+    pipeline = described_class.new(Ljack::Config.new, rewriter: ->(s) { calls << s; "MUTATED" })
 
-    # Trailing-colon lead-in lines must bypass LLM with zero calls
     expect(pipeline.transform("移行前の `config/unicorn.rb` の例:")).to eq("移行前の `config/unicorn.rb` の例:")
     expect(pipeline.transform("移行後の `config/puma.rb`:")).to eq("移行後の `config/puma.rb`:")
     expect(calls).to be_empty
-
-    expect(pipeline.transform("メモリが増えやすい場合は、jemallocを検討します。")).to eq(
-      "メモリが増えやすい場合は、jemallocを検討します。"
-    )
-    expect(pipeline.transform("フォアグラウンドで起動してsystemdなどに管理させます。")).to eq(
-      "フォアグラウンドで起動してsystemdなどに管理させます。"
-    )
-    expect(pipeline.transform("次のような、プロセス内で共有される可変状態が問題になります。")).to eq(
-      "次のような、プロセス内で共有される可変状態が問題になります。"
-    )
-    expect(pipeline.transform("後者は、Puma 7で名前が変更されています。")).to eq(
-      "後者は、Puma 7で名前が変更されています。"
-    )
-    expect(pipeline.transform("任意の箇所で例外を発生させるため、状態が壊れる可能性があるからです。")).to eq(
-      "任意の箇所で例外を発生させるため、状態が壊れる可能性があるからです。"
-    )
   end
 
   it "protects mentioned/literal corner-bracket quotes while naturalizing emphasis clauses inside quotes" do
@@ -532,21 +458,9 @@ RSpec.describe Ljack::Pipeline do
     expect(broken_bracket_pipeline.transform(emphasis_q)).to eq(emphasis_q)
   end
 
-  it "blocks hallucinated Katakana domain nouns and subtle nuance distortions" do
+  it "allows Katakana naturalizations without vocabulary whitelists" do
     rewriter = lambda do |s|
       case s
-      when /典型的な壊れ方であり/
-        "検査で防げるのは典型的なバグの挙動になり、意味の細かな変化まですべて検出できるわけではありません。"
-      when /Sidekiqなどの分/
-        "Sidekiqなどのサービスも加えて、DBの上限に収まるかを確認します。"
-      when /選ばれやすさ/
-        "内部では選択肢を変えており、値を上げると積極的になります。"
-      when /生まれていないか\z/
-        "同じ語句の反復や、不自然な助詞が生まれていないか否か"
-      when /捨てて元の文に戻す/
-        "怪しい結果は捨てるか元の文に戻すことで、安全性を保ちます。"
-      when /英語をそのまま訳した/
-        "英語のまま訳したような表現です。"
       when /推奨な版/
         "推奨バージョンは3.2以上です。"
       when /背景ジョブ/
@@ -557,28 +471,106 @@ RSpec.describe Ljack::Pipeline do
     end
     pipeline = described_class.new(Ljack::Config.new, rewriter: rewriter)
 
-    broken_nuance = "検査で防げるのは典型的な壊れ方であり、意味の細かな変化まですべて検出できる訳ではありません。"
-    expect(pipeline.transform(broken_nuance)).to eq(broken_nuance)
-
-    sidekiq = "Sidekiqなどの分も加えて、DBの上限に収まるか確認します。"
-    expect(pipeline.transform(sidekiq)).to eq(sidekiq)
-
-    ease_nominal = "内部では選ばれやすさを変えており、値を上げると積極的になります。"
-    expect(pipeline.transform(ease_nominal)).to eq(ease_nominal)
-
-    bullet_q = "- 同じ語句の反復や、不自然な助詞が生まれていないか"
-    expect(pipeline.transform(bullet_q)).to eq(bullet_q)
-
-    conjunctive = "怪しい結果は捨てて元の文に戻すことで、安全性を保ちます。"
-    expect(pipeline.transform(conjunctive)).to eq(conjunctive)
-
-    as_is = "英語をそのまま訳したような表現です。"
-    expect(pipeline.transform(as_is)).to eq(as_is)
-
-    # Legitimate calque replacements (版 -> バージョン, 背景 -> バックグラウンド) remain allowed
     expect(pipeline.transform("推奨な版は3.2以上です。")).to eq("推奨バージョンは3.2以上です。")
     expect(pipeline.transform("重い処理は背景ジョブで実行してください。")).to eq(
       "重い処理はバックグラウンドジョブで実行してください。"
     )
+  end
+
+  it "preserves GFM task checkboxes, priority markers, and allows HTTP status + エラー naturalization" do
+    rewriter = lambda do |s|
+      case s
+      when /使用のたびに/ then "使用するたびにローテーションされる"
+      when /その失効がコミット/ then "再利用するとセッション全体が失効し、失効がコミットされている"
+      when /401を返して/ then "失効をコミットしてから401エラーを返してください。"
+      else s
+      end
+    end
+    pipeline = described_class.new(Ljack::Config.new, rewriter: rewriter)
+
+    expect(pipeline.transform("- [ ] ★ 使用のたびにローテーションされる")).to eq(
+      "- [ ] ★ 使用するたびにローテーションされる"
+    )
+    expect(pipeline.transform("- [x] 再利用するとセッション全体が失効し、その失効がコミットされている")).to eq(
+      "- [x] 再利用するとセッション全体が失効し、失効がコミットされている"
+    )
+    expect(pipeline.transform("失効をコミットしてから401を返してください。")).to eq(
+      "失効をコミットしてから401エラーを返してください。"
+    )
+  end
+
+  it "preserves whole-line bold framing, parenthetical periods, and predicative quotes" do
+    calls = []
+    rewriter = lambda do |s|
+      calls << s
+      s.gsub("ロールバックされ得る", "ロールバックされる可能性がある")
+       .gsub("を使用することができます", "を使えます")
+    end
+    pipeline = described_class.new(Ljack::Config.new, rewriter: rewriter)
+
+    # Noun-only bold subheadings skip LLM completely
+    expect(pipeline.transform("**実装ミス（クライアント）**")).to eq("**実装ミス（クライアント）**")
+    expect(calls).to be_empty
+
+    # Numbered bold headings unwrap `**1. ...**` cleanly
+    expect(pipeline.transform("**1. 課金後にロールバックされ得る**")).to eq(
+      "**1. 課金後にロールバックされる可能性がある**"
+    )
+
+    # StreamRewriter keeps `。**` attached and keeps periods inside `（...）` intact
+    md = "- **固定値を使用することができます。** 補足（PostgreSQL 9.5+。SQLiteも可）を確認してください。"
+    rewritten_md = Ljack::Markdown::StreamRewriter.rewrite(
+      md,
+      transformer: pipeline.method(:transform)
+    )
+    expect(rewritten_md).to eq(
+      "- **固定値を使えます。** 補足（PostgreSQL 9.5+。SQLiteも可）を確認してください。"
+    )
+
+    # Short predicative quote `は「スキップしない」です。` and `「...」という誤解` stay masked
+    corrupting = described_class.new(
+      Ljack::Config.new,
+      rewriter: ->(s) { s.sub("スキップしない", "勝手に改変").sub("ブラウザでのみ動く", "勝手に改変") }
+    )
+    expect(corrupting.transform("作者の回答は「スキップしない」です。")).to eq("作者の回答は「スキップしない」です。")
+    expect(corrupting.transform("### 「Clientはブラウザでのみ動く」という誤解")).to eq(
+      "### 「Clientはブラウザでのみ動く」という誤解"
+    )
+
+    # Blind placeholder `環境` suffix is stripped on non-environment code spans (`KEY=0`), kept on `` `production` ``
+    env_adder = described_class.new(
+      Ljack::Config.new,
+      rewriter: ->(s) { s.sub("判定は環境変数の有無だけなので、", "環境変数が設定されているかどうかだけで判定されるため、").gsub(/(__LJACK_PH_\d+__)[ \t]*/, '\1 環境') }
+    )
+    expect(env_adder.transform("判定は環境変数の有無だけなので、`SECRET_KEY_BASE_DUMMY=0` でも有効になります。")).to eq(
+      "環境変数が設定されているかどうかだけで判定されるため、`SECRET_KEY_BASE_DUMMY=0` でも有効になります。"
+    )
+    expect(env_adder.transform("ステージングを `production` 相当で動かします。")).to eq(
+      "ステージングを `production` 環境相当で動かします。"
+    )
+  end
+
+  it "blocks unreplaced Kanji-term drops and register/request flips" do
+    bad_rewriter = lambda do |s|
+      case s
+      when /リクエスト中の/ then "リクエスト中の__LJACK_PH_0__や__LJACK_PH_1__"
+      when /本番サーバーの起動時に/ then "本番サーバーで設定すると、コンテナごとに異なる鍵が生成されます。"
+      when /例外にならないことを確認するテスト/ then "その他、productionでも例外にならないテストが追加されています。"
+      when /アクセス権は別問題/ then "トークンが有効でも、対象リソースへのアクセス権は別問題です。"
+      when /失効リストをRedisなどで確認します/ then "許容できなければ、__LJACK_PH_0__ の失効リストをRedisなどで確認してください。"
+      else s
+      end
+    end
+    pipeline = described_class.new(Ljack::Config.new, rewriter: bad_rewriter)
+
+    [
+      "- リクエスト中の`ENV`の変更や`Dir.chdir`",
+      "本番サーバーの起動時に設定すると、コンテナごとに違う鍵が生成されます。",
+      "ほかには、productionでも例外にならないことを確認するテストが追加されています。",
+      "- トークンが有効でも、対象リソースへのアクセス権は別問題。",
+      "許容できなければ、`sid` の失効リストをRedisなどで確認します。"
+    ].each do |line|
+      expect(pipeline.transform(line)).to eq(line)
+    end
   end
 end

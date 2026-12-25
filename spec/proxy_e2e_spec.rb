@@ -32,8 +32,7 @@ RSpec.describe Ljack::Proxy::Server do
     config = Ljack::Config.new(
       listen_url: proxy_url,
       upstream_url: upstream_url,
-      llm_url: llm_url,
-      llm_model: "8b"
+      llm_url: llm_url
     )
 
     pipeline = Ljack::Pipeline.new(config)

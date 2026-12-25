@@ -15,14 +15,13 @@ RSpec.describe Ljack::Llm::Client do
     port
   end
 
-  it "normalizes endpoint URL and system prompt" do
+  it "normalizes endpoint URL and uses the fixed system prompt" do
     c1 = described_class.new(Ljack::Config.new(llm_url: "http://127.0.0.1:8080"))
     expect(c1.endpoint_url).to eq("http://127.0.0.1:8080/v1/chat/completions")
     expect(c1.system_prompt).to eq(Ljack::Llm::Prompt::DEFAULT_SYSTEM_PROMPT)
 
-    c2 = described_class.new(Ljack::Config.new(llm_url: "http://127.0.0.1:8080/v1/", system_prompt: "カスタム"))
+    c2 = described_class.new(Ljack::Config.new(llm_url: "http://127.0.0.1:8080/v1/"))
     expect(c2.endpoint_url).to eq("http://127.0.0.1:8080/v1/chat/completions")
-    expect(c2.system_prompt).to eq("カスタム")
   end
 
   it "handles async and sync requests while stripping <think> blocks" do
@@ -71,8 +70,8 @@ RSpec.describe Ljack::Llm::Client do
     expect(received_payloads.length).to eq(2)
     expect(received_payloads[0]["cache_prompt"]).to be(true)
     expect(received_payloads[1]["cache_prompt"]).to be(true)
-    expect(received_payloads[0]["logit_bias"]).to eq({ "143617" => 0.4 })
-    expect(received_payloads[0]["messages"].last["content"]).to eq("<target>\n設定を変更することができます。\n</target>")
+    expect(received_payloads[0]["logit_bias"]).to eq({ "143617" => -described_class::REWRITE_BIAS })
+    expect(received_payloads[0]["messages"].last["content"]).to eq("設定を変更することができます。")
   end
 
   it "supports keep marker, rewrite prefix, and logit_bias" do
@@ -102,7 +101,7 @@ RSpec.describe Ljack::Llm::Client do
       server_task = task.async { server.run }
       sleep(0.05)
 
-      client = described_class.new(Ljack::Config.new(llm_url: llm_url, rewrite_bias: 1.25))
+      client = described_class.new(Ljack::Config.new(llm_url: llm_url))
       begin
         kept = client.generate("これはすでに自然な技術日本語です。")
         expect(kept).to eq("これはすでに自然な技術日本語です。")
@@ -118,9 +117,60 @@ RSpec.describe Ljack::Llm::Client do
       end
     end
 
-    expect(received_payloads[0]["logit_bias"]).to eq({ "143617" => -1.25 })
-    expect(received_payloads[1]["logit_bias"]).to eq({ "143617" => -1.25 })
+    expect(received_payloads[0]["logit_bias"]).to eq({ "143617" => -described_class::REWRITE_BIAS })
+    expect(received_payloads[1]["logit_bias"]).to eq({ "143617" => -described_class::REWRITE_BIAS })
     expect(received_payloads[2]["logit_bias"]).to be_nil
+  end
+
+  it "rejects rewrites whose edited tokens fall below MIN_EDIT_LOGPROB while ignoring copied tokens" do
+    port = allocate_port
+    llm_url = "http://127.0.0.1:#{port}/v1"
+
+    Async do |task|
+      ep = Async::HTTP::Endpoint.parse("http://127.0.0.1:#{port}")
+      server = Async::HTTP::Server.for(ep) do |req|
+        body = JSON.parse(req.body.join)
+        msg = body["messages"].last["content"]
+        if msg.include?("オフライン総当たり")
+          reply = "→人が考えた文字列は、オフライン総当たりで見つかる"
+          toks = [
+            { "token" => "→", "logprob" => -0.2 },
+            { "token" => "人が考えた文字列は、オフライン総当たりで", "logprob" => -0.01 },
+            { "token" => "見", "logprob" => -1.65 },
+            { "token" => "つかる", "logprob" => -0.1 }
+          ]
+        else
+          reply = "→再利用検知時に例外が発生すると、失効処理までロールバックされます。"
+          toks = [
+            { "token" => "→", "logprob" => -0.1 },
+            { "token" => "再利用検知時に例外", "logprob" => -1.80 }, # low lp on copied span is ignored
+            { "token" => "が発生すると", "logprob" => -0.15 },
+            { "token" => "、失効処理までロールバックされます。", "logprob" => -0.01 }
+          ]
+        end
+
+        Protocol::HTTP::Response[
+          200,
+          { "content-type" => "application/json" },
+          [JSON.generate("choices" => [{ "message" => { "content" => reply }, "logprobs" => { "content" => toks } }])]
+        ]
+      end
+
+      server_task = task.async { server.run }
+      sleep(0.05)
+
+      client = described_class.new(Ljack::Config.new(llm_url: llm_url))
+      begin
+        uncertain = "人が考えた文字列は、オフライン総当たりで破られる"
+        expect(client.generate(uncertain)).to eq(uncertain)
+
+        confident = "再利用検知時に例外を投げると、失効処理までロールバックされます。"
+        expect(client.generate(confident)).to eq("再利用検知時に例外が発生すると、失効処理までロールバックされます。")
+      ensure
+        client.shutdown
+        server_task.stop
+      end
+    end
   end
 
   it "returns nil on connection error so pipeline falls back" do

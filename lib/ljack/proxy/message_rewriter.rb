@@ -12,11 +12,10 @@ module Ljack
     # responses using the exact same `Markdown::StreamRewriter` and `Tools::Policy` rules
     # as SSE streams, while leaving `thinking` blocks and pure-JSON classifier outputs untouched.
     class MessageRewriter
-      def initialize(transformer:, delimiters: /[。！？\n]/, max_buffer_chars: 400, context_sentences: 2, tool_policy: nil)
+      def initialize(transformer:, delimiters: /[。！？\n]/, max_buffer_chars: 400, tool_policy: nil)
         @transformer = transformer
         @delimiters = delimiters
         @max_buffer_chars = max_buffer_chars
-        @context_sentences = context_sentences.to_i
         @tool_policy = tool_policy || Tools::Policy.new(enabled: true)
       end
 
@@ -58,7 +57,6 @@ module Ljack
           transformer: @transformer,
           delimiters: @delimiters,
           max_buffer_chars: @max_buffer_chars,
-          context_sentences: @context_sentences,
           initial_fence: initial_fence
         )
       end

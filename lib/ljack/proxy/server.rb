@@ -121,10 +121,9 @@ module Ljack
         downstream_body = Protocol::HTTP::Body::Writable.new
 
         rewriter = Ljack::Sse::StreamRewriter.new(
-          transformer: ->(segment, context: nil) { @pipeline.transform(segment, context: context) },
+          transformer: @pipeline.method(:transform),
           delimiters: @config.sentence_delimiters,
           max_buffer_chars: @config.max_buffer_chars,
-          context_sentences: @config.context_sentences,
           tool_policy: tool_policy
         )
 
@@ -154,10 +153,9 @@ module Ljack
         upstream_response.body&.close
 
         rewriter = MessageRewriter.new(
-          transformer: ->(segment, context: nil) { @pipeline.transform(segment, context: context) },
+          transformer: @pipeline.method(:transform),
           delimiters: @config.sentence_delimiters,
           max_buffer_chars: @config.max_buffer_chars,
-          context_sentences: @config.context_sentences,
           tool_policy: tool_policy
         )
         rewritten_bytes = rewriter.rewrite_body(body_bytes)

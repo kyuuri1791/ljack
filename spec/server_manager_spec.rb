@@ -3,23 +3,12 @@
 require "spec_helper"
 
 RSpec.describe Ljack::Llm::ServerManager do
-  it "uses Qwen3-4B Q6_K and default LoRA in the default model spec" do
+  it "uses Qwen3-4B Q6_K and default LoRA in the fixed model spec" do
     spec = described_class.resolve_model_spec
     expect(spec.filename).to eq("Qwen3-4B-Instruct-2507-Q6_K.gguf")
     expect(spec.local_path).to end_with("/models/Qwen3-4B-Instruct-2507-Q6_K.gguf")
     expect(spec.default_lora_asset).to eq(described_class::DEFAULT_LORA_ASSET)
     expect(spec.download_url).not_to be_nil
-  end
-
-  it "resolves custom local GGUF paths without download URLs" do
-    Dir.mktmpdir do |dir|
-      gguf = File.join(dir, "custom.gguf")
-      File.write(gguf, "dummy")
-      spec_local = described_class.resolve_model_spec(gguf)
-      expect(spec_local.local_path).to eq(gguf)
-      expect(spec_local.download_url).to be_nil
-      expect(spec_local.default_lora_asset).to be_nil
-    end
   end
 
   it "builds llama-server commands with local model and LoRA flags" do
@@ -79,13 +68,14 @@ RSpec.describe Ljack::Llm::ServerManager do
           File.chmod(0o755, fake_bin)
           fake_bin
         end
-        define_singleton_method(:resolve_model_spec) { |_arg = nil| spec }
+        define_singleton_method(:resolve_model_spec) { spec }
         define_singleton_method(:download_model!) do |s, **_opts|
           calls << :download_model
           File.write(s.local_path, "gguf")
           s.local_path
         end
         define_singleton_method(:default_lora_path) { |_asset| fake_lora }
+        define_singleton_method(:expected_lora_sha256) { Digest::SHA256.hexdigest("lora") }
         define_singleton_method(:download_lora!) do |dest_path:, **_opts|
           calls << :download_lora
           File.write(dest_path, "lora")
@@ -106,24 +96,20 @@ RSpec.describe Ljack::Llm::ServerManager do
       mgr2 = klass.new(Ljack::Config.new, io: nil)
       mgr2.ensure_assets!
       expect(calls).to be_empty
+
+      # Outdated LoRA SHA-256 automatically refreshes on gem upgrade
+      File.write(fake_lora, "old_lora")
+      mgr3 = klass.new(Ljack::Config.new, io: nil)
+      mgr3.ensure_assets!
+      expect(calls).to eq([:download_lora])
     end
   end
 
-  it "raises immediately for missing explicit custom paths" do
-    mgr_bad_model = described_class.new(
-      Ljack::Config.new(llama_server_bin: "/bin/sh", llm_model: "/nonexistent/custom.gguf"),
+  it "raises immediately when an explicit llama-server binary path is invalid" do
+    mgr_bad_bin = described_class.new(
+      Ljack::Config.new(llama_server_bin: "/nonexistent/llama-server"),
       io: nil
     )
-    expect { mgr_bad_model.ensure_assets! }.to raise_error(Ljack::Error)
-
-    Dir.mktmpdir do |dir|
-      custom_model = File.join(dir, "custom.gguf")
-      File.write(custom_model, "dummy")
-      mgr_bad_lora = described_class.new(
-        Ljack::Config.new(llama_server_bin: "/bin/sh", llm_model: custom_model, lora_path: "/nonexistent/custom-lora.gguf"),
-        io: nil
-      )
-      expect { mgr_bad_lora.ensure_assets! }.to raise_error(Ljack::Error)
-    end
+    expect { mgr_bad_bin.ensure_assets! }.to raise_error(Ljack::Error)
   end
 end

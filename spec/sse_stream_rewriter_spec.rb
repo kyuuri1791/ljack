@@ -163,13 +163,13 @@ RSpec.describe Ljack::Sse::StreamRewriter do
     expect(text).to include("表の後も確認できます。\n")
   end
 
-  it "passes sliding context and resets on blank line" do
+  it "transforms each sentence independently without cross-sentence context coupling" do
     received = []
-    ctx_transformer = lambda do |s, context: nil|
-      received << [s, context]
+    single_transformer = lambda do |s|
+      received << s
       s.sub("を使用することができます", "を使えます")
     end
-    rewriter = described_class.new(transformer: ctx_transformer, context_sentences: 2)
+    rewriter = described_class.new(transformer: single_transformer)
 
     markdown = "1文目を使用することができます。2文目です。3文目です。\n\n別段落の1文目です。"
     raw_stream = +""
@@ -180,10 +180,12 @@ RSpec.describe Ljack::Sse::StreamRewriter do
     rewriter.feed(raw_stream)
     rewriter.finish
 
-    expect(received[0]).to eq(["1文目を使用することができます。", nil])
-    expect(received[1]).to eq(["2文目です。", ["1文目を使えます。"]])
-    expect(received[2]).to eq(["3文目です。", ["1文目を使えます。", "2文目です。"]])
-    expect(received[3]).to eq(["別段落の1文目です。", nil])
+    expect(received).to eq([
+      "1文目を使用することができます。",
+      "2文目です。",
+      "3文目です。",
+      "別段落の1文目です。"
+    ])
   end
 
   it "does not split sentences on periods inside corner-bracket quotes or inline code" do

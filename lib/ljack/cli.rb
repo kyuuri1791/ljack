@@ -91,10 +91,9 @@ module Ljack
         t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
         out = Ljack::Markdown::StreamRewriter.rewrite(
           text,
-          transformer: ->(seg, context: nil) { pipeline.transform(seg, context: context) },
+          transformer: pipeline.method(:transform),
           delimiters: config.sentence_delimiters,
-          max_buffer_chars: config.max_buffer_chars,
-          context_sentences: config.context_sentences
+          max_buffer_chars: config.max_buffer_chars
         )
         dt_ms = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0) * 1000.0).round(2)
         puts out
@@ -150,8 +149,6 @@ module Ljack
       manager = Ljack::Llm::ServerManager.new(config)
       yield manager
       config.llm_url = manager.start
-      config.llm_model = manager.model_spec.filename
-      config.lora_path = manager.lora_path
       lora_tag = manager.lora_path ? " + LoRA" : ""
       "llama-server, #{manager.model_spec.label}#{lora_tag}"
     end
@@ -163,15 +160,8 @@ module Ljack
         o.banner = banner
         o.on("--listen URL", "Proxy listen URL (default: #{Config::DEFAULT_LISTEN_URL})") { |v| opts[:listen_url] = v }
         o.on("--upstream URL", "Upstream API URL (default: #{Config::DEFAULT_UPSTREAM_URL})") { |v| opts[:upstream_url] = v }
-        o.on("--model PATH", "Path to a custom local .gguf model (default: cached Qwen3-4B-Instruct-2507 Q6_K)") { |v| opts[:llm_model] = v }
-        o.on("--lora PATH", "Path to a custom GGUF LoRA adapter (default: cached ljack LoRA)") { |v| opts[:lora_path] = v }
-        o.on("--context-sentences N", Integer, "Number of prior sentences passed as context (default: 2, 0 to disable)") { |v| opts[:context_sentences] = v }
-        o.on("--rewrite-bias FLOAT", Float, "Logit penalty against passthrough marker to rewrite more actively (default: #{Config::DEFAULT_REWRITE_BIAS})") { |v| opts[:rewrite_bias] = v }
         o.on("--max-tokens N", Integer, "Max tokens per rewritten sentence (default: #{Config::DEFAULT_MAX_TOKENS})") { |v| opts[:max_tokens] = v }
         o.on("--llm-timeout SEC", Float, "Timeout in seconds for local LLM requests (default: #{Config::DEFAULT_LLM_TIMEOUT})") { |v| opts[:llm_timeout] = v }
-        o.on("--system-prompt FILE", "Path to custom system prompt text file") do |path|
-          opts[:system_prompt] = File.read(path, encoding: "UTF-8")
-        end
         o.on("--llama-server PATH", "Path to llama-server binary (auto-detected by default)") { |v| opts[:llama_server_bin] = v }
         o.on("--llama-port PORT", Integer, "Port for managed llama-server (default: auto free port)") { |v| opts[:llama_port] = v }
         o.on("--[no-]spec", "Enable/disable ngram-simple speculative decoding on llama-server (default: true)") { |v| opts[:speculative_decoding] = v }

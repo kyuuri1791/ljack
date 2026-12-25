@@ -20,21 +20,21 @@ module Ljack
     class Client
       THINK_BLOCK_RE = /\A<think>.*?<\/think>\s*/m
       TARGET_WRAP_RE = /\A<target>\s*(.*?)\s*<\/target>\z/m
-      CONTEXT_LEAK_RE = /\A<context>.*?<\/context>\s*/m
       WARMUP_TEXT = "これはウォームアップ用のテスト文です。"
+      REWRITE_BIAS = 0.42
+      MIN_EDIT_LOGPROB = -0.29
 
-      attr_reader :endpoint_url, :model_name, :system_prompt
+      attr_reader :endpoint_url, :system_prompt
 
       def initialize(config)
         raise ArgumentError, "config.llm_url must be configured" if config.llm_url.nil? || config.llm_url.strip.empty?
 
         @endpoint_url = normalize_chat_url(config.llm_url)
         @uri = URI.parse(@endpoint_url)
-        @model_name = (config.llm_model.nil? || config.llm_model.empty?) ? "local" : config.llm_model
+        @model_name = "local"
         @timeout = config.llm_timeout.to_f
         @max_tokens = config.max_tokens.to_i
-        @rewrite_bias = config.respond_to?(:rewrite_bias) ? config.rewrite_bias.to_f : 0.0
-        @system_prompt = Prompt.resolve(config.system_prompt)
+        @system_prompt = Prompt::DEFAULT_SYSTEM_PROMPT
 
         @async_endpoint = nil
         @async_client = nil
@@ -42,12 +42,10 @@ module Ljack
         @net_http = nil
       end
 
-      # Rewrites a single masked Japanese sentence (optionally accompanied by prior
-      # context sentences). Returns nil on transport/API error so Pipeline safely falls
-      # back to the original text without interrupting the SSE stream.
-      def generate(text, context: nil)
-        user_content = format_user_message(text, context)
-        status, body = post_chat_completion(user_content, raw_text: text)
+      # Rewrites a single masked Japanese sentence. Returns nil on transport/API error
+      # so Pipeline safely falls back to the original text without interrupting the SSE stream.
+      def generate(text)
+        status, body = post_chat_completion(text, raw_text: text)
 
         unless status == 200
           $stderr.puts("[ljack llm warning] HTTP #{status} from #{@endpoint_url}: #{body.to_s[0, 200]}")
@@ -80,13 +78,6 @@ module Ljack
         "#{stripped}/v1/chat/completions"
       end
 
-      def format_user_message(text, context)
-        ctx_str = Array(context).map { |s| s.to_s.strip }.reject(&:empty?).join("\n")
-        return "<target>\n#{text}\n</target>" if ctx_str.empty?
-
-        "<context>\n#{ctx_str}\n</context>\n<target>\n#{text}\n</target>"
-      end
-
       def build_payload(user_content, raw_text: "")
         payload = {
           model: @model_name,
@@ -96,10 +87,11 @@ module Ljack
           ],
           temperature: 0.0,
           max_tokens: @max_tokens,
-          cache_prompt: true
+          cache_prompt: true,
+          logprobs: true
         }
-        if @rewrite_bias.abs > 1e-6 && !raw_text.to_s.include?(Prompt::KEEP_MARKER)
-          payload[:logit_bias] = { Prompt::QWEN3_KEEP_TOKEN_ID.to_s => -@rewrite_bias }
+        unless raw_text.to_s.include?(Prompt::KEEP_MARKER)
+          payload[:logit_bias] = { Prompt::QWEN3_KEEP_TOKEN_ID.to_s => -REWRITE_BIAS }
         end
         JSON.generate(payload)
       end
@@ -201,21 +193,146 @@ module Ljack
 
       def extract_content(body, original_text: nil)
         data = JSON.parse(body)
-        raw = data.dig("choices", 0, "message", "content")
+        choice = data.dig("choices", 0)
+        return nil unless choice.is_a?(Hash)
+
+        raw = choice.dig("message", "content")
         return nil unless raw.is_a?(String)
 
+        had_wrappers = raw.lstrip.match?(THINK_BLOCK_RE) || raw.include?("<target>")
         cleaned = raw.strip.sub(THINK_BLOCK_RE, "").strip
-        cleaned = cleaned.sub(CONTEXT_LEAK_RE, "").strip
         cleaned = Regexp.last_match(1).strip if cleaned =~ TARGET_WRAP_RE
         return nil if cleaned.empty?
         return original_text if cleaned == Prompt::KEEP_MARKER
 
-        if cleaned.start_with?(Prompt::REWRITE_PREFIX)
-          stripped = cleaned.sub(/\A#{Regexp.escape(Prompt::REWRITE_PREFIX)}[ \t]*/, "").strip
-          return stripped.empty? ? nil : stripped
+        has_prefix = cleaned.start_with?(Prompt::REWRITE_PREFIX)
+        if has_prefix
+          cleaned = cleaned.sub(/\A#{Regexp.escape(Prompt::REWRITE_PREFIX)}[ \t]*/, "").strip
+          return nil if cleaned.empty?
+        end
+
+        if !had_wrappers && original_text.is_a?(String) && cleaned != original_text
+          content_tokens = choice.dig("logprobs", "content")
+          if content_tokens.is_a?(Array) && !content_tokens.empty? &&
+             !edited_tokens_confident?(original_text, cleaned, content_tokens, has_prefix: has_prefix)
+            return original_text
+          end
         end
 
         cleaned
+      end
+
+      def edited_tokens_confident?(source, candidate, content_tokens, has_prefix:)
+        body_tokens = extract_body_tokens(content_tokens, has_prefix: has_prefix)
+        return true if body_tokens.empty?
+
+        edit_ranges = edited_byte_ranges(source, candidate)
+        return true if edit_ranges.empty?
+
+        byte_pos = 0
+        body_tokens.each do |tok_str, lp|
+          end_pos = byte_pos + tok_str.bytesize
+          if !tok_str.match?(/\A[、,\s]+\z/) &&
+             edit_ranges.any? { |r_start, r_end| [byte_pos, r_start].max < [end_pos, r_end].min }
+            return false if lp < MIN_EDIT_LOGPROB
+          end
+          byte_pos = end_pos
+        end
+
+        true
+      end
+
+      def extract_body_tokens(content_tokens, has_prefix:)
+        tokens = []
+        skipped_prefix = !has_prefix
+
+        content_tokens.each do |t|
+          next unless t.is_a?(Hash)
+
+          ts = t["token"].to_s
+          lp = t["logprob"].to_f
+          if !skipped_prefix
+            next unless ts.include?(Prompt::REWRITE_PREFIX)
+
+            skipped_prefix = true
+            rem = ts.split(Prompt::REWRITE_PREFIX, 2)[1].to_s.sub(/\A[ \t]+/, "")
+            tokens << [rem, lp] unless rem.empty?
+          elsif !ts.empty?
+            tokens << [ts, lp]
+          end
+        end
+
+        tokens
+      end
+
+      def edited_byte_ranges(source, candidate)
+        src_chars = source.chars
+        cand_chars = candidate.chars
+        n = src_chars.length
+        m = cand_chars.length
+        return [] if m.zero?
+
+        # Exact DP LCS for typical sentence sizes; prefix/suffix fallback for very long lines
+        copied = Array.new(m, false)
+        deleted_before = Array.new(m, false)
+        if n * m <= 40_000
+          dp = Array.new(n + 1) { Array.new(m + 1, 0) }
+          (n - 1).downto(0) do |i|
+            (m - 1).downto(0) do |j|
+              dp[i][j] = if src_chars[i] == cand_chars[j]
+                           dp[i + 1][j + 1] + 1
+                         else
+                           dp[i + 1][j] >= dp[i][j + 1] ? dp[i + 1][j] : dp[i][j + 1]
+                         end
+            end
+          end
+
+          i = 0
+          j = 0
+          saw_delete = false
+          while i < n && j < m
+            if src_chars[i] == cand_chars[j]
+              copied[j] = true
+              deleted_before[j] = true if saw_delete
+              saw_delete = false
+              i += 1
+              j += 1
+            elsif dp[i + 1][j] >= dp[i][j + 1]
+              saw_delete = true
+              i += 1
+            else
+              saw_delete = false
+              j += 1
+            end
+          end
+        else
+          pref = 0
+          pref += 1 while pref < n && pref < m && src_chars[pref] == cand_chars[pref]
+          pref.times { |k| copied[k] = true }
+          suff = 0
+          while (pref + suff) < n && (pref + suff) < m && src_chars[n - 1 - suff] == cand_chars[m - 1 - suff]
+            copied[m - 1 - suff] = true
+            suff += 1
+          end
+        end
+
+        ranges = []
+        byte_offset = 0
+        cand_chars.each_with_index do |ch, idx|
+          ch_bytes = ch.bytesize
+          if !copied[idx] || deleted_before[idx]
+            if !ranges.empty? && ranges.last[1] == byte_offset
+              ranges.last[1] = byte_offset + ch_bytes
+            else
+              ranges << [byte_offset, byte_offset + ch_bytes]
+            end
+          end
+          byte_offset += ch_bytes
+        end
+
+        # Include 1 right-boundary byte after each edited span so ungrammatical joins (e.g. `防ぐ、`) are checked
+        total_bytes = byte_offset
+        ranges.map { |s_b, e_b| [s_b, [e_b + 1, total_bytes].min] }
       end
     end
   end

@@ -22,17 +22,6 @@ ljack serve --log-rewrites
 ANTHROPIC_BASE_URL=http://127.0.0.1:8787 claude
 ```
 
-## モデル・オプション
-
-デフォルトでは `Qwen3-4B-Instruct-2507 (Q6_K)` + 専用 LoRA アダプタを使用し、ストリーミング中の直前 2 文を前文脈（`<context>`）として参照しながら 1 文ずつ校正します。任意のローカル GGUF モデルや LoRA に差し替えることもできます。
-
-```bash
-ljack serve --rewrite-bias 0.2 --log-rewrites
-ljack serve --model /path/to/model.gguf --lora /path/to/lora.gguf
-```
-
-`--rewrite-bias FLOAT`（デフォルト: `-0.4`）で書き換えの積極度を調整できます（`0.0`〜`1.0` に上げるとより積極的に推敲、`-0.6`〜`-1.2` に下げると自然な文をさらに控えめに高速スルー）。
-
 ## アーキテクチャ
 
 ```text
@@ -54,9 +43,9 @@ Claude Code (ANTHROPIC_BASE_URL=http://127.0.0.1:8787)
   [Ljack::Pipeline]
     ├─ Stage 1: Markdown 接頭辞・テーブルセル分離（短い見出し・表区切り線・水平線・JSON はスキップ）・インラインコード/URL マスキング
     ├─ Stage 2: Ljack::Llm::Client → ローカル llama-server（Metal / CUDA）
-    │    • Qwen3-4B-Instruct-2507 (Q6_K) + 専用 LoRA アダプタ
-    │    • 直前 1〜2 文のスライディング前文脈参照 + システムプロンプト KV キャッシュ再利用 + n-gram 推測デコード
-    └─ Stage 3: 出力整合性ガード（プレースホルダ・英字技術語・数値・文末極性・常体/敬体・依頼/疑問・二重助詞・程度副詞・反復検知）＋復元
+    │    • Qwen3-4B-Instruct-2507 (Q6_K) + 専用 LoRA アダプタ（1トークン `✓` 即時スルー）
+    │    • システムプロンプト KV キャッシュ再利用 + n-gram 推測デコード + 編集トークン対数確率フロア
+    └─ Stage 3: 出力整合性ガード（プレースホルダ・英字技術語・数値・Markdown記号・文末極性/文体・漢字語欠落の検証）＋復元
 ```
 
 ## テスト・動作確認

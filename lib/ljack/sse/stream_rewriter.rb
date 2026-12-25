@@ -12,7 +12,7 @@ module Ljack
     # Rewrites Anthropic Messages API SSE streams in real time:
     #
     # - `text` content blocks (`text_delta`): streamed through `Markdown::StreamRewriter`
-    #   (sentence/table buffering, CommonMark code-fence preservation, 2-sentence context).
+    #   (sentence/table buffering, CommonMark code-fence preservation).
     # - `tool_use` content blocks (`input_json_delta`): routed via `Tools::Policy` so
     #   MCP prose/Markdown fields (esa `body_md`, Slack, Notion, etc.), `AskUserQuestion`,
     #   `ExitPlanMode`, `.md` `Write`/`Edit`, and `gh pr/issue/release` / `git commit` bodies
@@ -21,11 +21,10 @@ module Ljack
     # - `thinking` / `redacted_thinking` blocks (cryptographically signed by Anthropic) pass
     #   through byte-for-byte untouched.
     class StreamRewriter
-      def initialize(transformer:, delimiters: /[。！？\n]/, max_buffer_chars: 400, context_sentences: 2, tool_policy: nil)
+      def initialize(transformer:, delimiters: /[。！？\n]/, max_buffer_chars: 400, tool_policy: nil)
         @transformer = transformer
         @delimiters = delimiters
         @max_buffer_chars = max_buffer_chars
-        @context_sentences = context_sentences.to_i
         @tool_policy = tool_policy || Tools::Policy.new(enabled: true)
         @parser = Parser.new
 
@@ -59,7 +58,6 @@ module Ljack
           transformer: @transformer,
           delimiters: @delimiters,
           max_buffer_chars: @max_buffer_chars,
-          context_sentences: @context_sentences,
           initial_fence: initial_fence
         )
       end
